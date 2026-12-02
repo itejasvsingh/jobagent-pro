@@ -1,0 +1,1703 @@
+"""JobAgent Pro v6 — Complete Zero-YAML Local Control Center (FastAPI + Single-Page UI).
+
+Launch via double-click (`./start_mac.command`) or terminal (`python agent.py ui --open`).
+Zero Docker, zero Node build step, 100% local on 127.0.0.1.
+"""
+from __future__ import annotations
+
+import base64
+import datetime
+import json
+import os
+import pathlib
+import tempfile
+import threading
+import time
+from typing import Any
+
+from .ats import audit_pdf_resume
+from .config import (
+    ROOT,
+    load_config,
+    load_master_resume,
+    load_resume,
+    mask_secret,
+    master_resume_to_text,
+    save_config,
+    save_env_var,
+    save_master_resume,
+)
+from .db import VALID_STATUSES, JobDB
+from .llm import LLMClient
+from .scorer import score_jobs, score_single_job
+from .tailor import (
+    _find_chrome_binary,
+    export_html_to_pdf,
+    render_resume_html,
+    rerender_tailored_artifacts,
+    tailor_single_job,
+)
+
+UI_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>JobAgent Pro v6 — Control Center</title>
+<style>
+  :root {
+    --bg: #0b1120; --surface: #111827; --card: #1e293b; --card-hover: #25344b;
+    --border: #2c3b52; --text: #f1f5f9; --muted: #94a3b8;
+    --accent: #38bdf8; --accent-dim: rgba(56,189,248,0.14);
+    --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 13.5px; line-height: 1.45;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, select, input, textarea {
+    font-family: inherit; font-size: 13px; color: var(--text);
+    background: var(--card); border: 1px solid var(--border); border-radius: 7px;
+  }
+  button { cursor: pointer; padding: 7px 12px; font-weight: 600; transition: 0.14s; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  button.green { background: #15803d; border-color: #15803d; color: #fff; }
+  button.green:hover { background: #166534; }
+  button.danger { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.45); color: #fca5a5; }
+  button.subtle { background: transparent; border-color: var(--border); color: var(--muted); }
+  button.subtle:hover { color: var(--text); border-color: var(--muted); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  input, select, textarea { padding: 7px 10px; }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 25; background: rgba(11,17,32,0.94);
+    backdrop-filter: blur(8px); border-bottom: 1px solid var(--border);
+    padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 16px; letter-spacing: -0.02em; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--accent-dim); color: var(--accent); font-weight: 600; }
+
+  .nav-tabs { display: flex; gap: 4px; background: var(--surface); border: 1px solid var(--border); padding: 3px; border-radius: 9px; }
+  .nav-tabs button { border: none; background: transparent; color: var(--muted); padding: 6px 13px; border-radius: 7px; font-weight: 600; }
+  .nav-tabs button.active { background: #0284c7; color: #fff; }
+
+  .container { padding: 16px 20px 40px; max-width: 1680px; margin: 0 auto; }
+
+  /* Readiness Banner */
+  .banner {
+    background: linear-gradient(90deg, rgba(2,132,199,0.14), rgba(15,23,42,0.9));
+    border: 1px solid rgba(56,189,248,0.35); border-radius: 10px;
+    padding: 10px 14px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  }
+  .banner.ready { border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.08); }
+  .steps-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .step-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: var(--surface); cursor: pointer;
+  }
+  .step-chip.done { border-color: rgba(34,197,94,0.45); color: #86efac; background: rgba(34,197,94,0.1); }
+  .step-chip.todo { border-color: rgba(245,158,11,0.45); color: #fcd34d; background: rgba(245,158,11,0.1); }
+
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 10px 14px; }
+  .kpi .num { font-size: 20px; font-weight: 700; }
+  .kpi .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .panel h3 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .help { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+  .field input, .field select, .field textarea { width: 100%; }
+
+  .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .preset-btn { padding: 5px 10px; font-size: 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); }
+  .preset-btn.active { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
+
+  /* Kanban Board */
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .toolbar input[type="search"] { flex: 1; min-width: 220px; }
+  .subtabs { display: inline-flex; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+  .subtabs button { border: none; background: transparent; color: var(--muted); padding: 6px 12px; border-radius: 6px; }
+  .subtabs button.active { background: var(--card); color: var(--text); }
+
+  .board { display: grid; grid-template-columns: repeat(5, minmax(240px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 14px; align-items: start; }
+  .col { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px; min-height: 440px; display: flex; flex-direction: column; gap: 8px; }
+  .col.drag-over { border-color: var(--accent); background: rgba(56,189,248,0.06); }
+  .col-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 4px 8px; border-bottom: 1px solid var(--border); font-weight: 700; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .col-count { background: var(--card); color: var(--text); border-radius: 999px; padding: 1px 8px; font-size: 11px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; cursor: pointer; transition: 0.12s; }
+  .card:hover { background: var(--card-hover); border-color: #475569; }
+  .card-top { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 6px; align-items: center; }
+  .card-title { font-weight: 600; font-size: 13.5px; color: #f8fafc; margin-bottom: 2px; }
+  .card-co { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .card-reason { font-size: 11.8px; color: #cbd5e1; margin-bottom: 7px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .card-foot { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
+
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .s5, .s4 { background: rgba(34,197,94,0.18); color: #86efac; }
+  .s3 { background: rgba(245,158,11,0.18); color: #fcd34d; }
+  .s2, .s1 { background: rgba(239,68,68,0.18); color: #fca5a5; }
+  .b-ats { background: rgba(56,189,248,0.15); color: #7dd3fc; }
+  .b-muted { background: rgba(148,163,184,0.15); color: #cbd5e1; }
+  .b-ok { background: rgba(34,197,94,0.16); color: #86efac; }
+  .b-warn { background: rgba(245,158,11,0.16); color: #fcd34d; }
+
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+  th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--border); vertical-align: top; font-size: 13px; }
+  th { background: #151e30; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  tbody tr:hover { background: rgba(56,189,248,0.05); }
+
+  /* Resume / Source Repeating Blocks */
+  .rep-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+  .rep-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .source-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: var(--card); border: 1px solid var(--border); border-radius: 7px; margin-bottom: 6px; }
+
+  /* Slide-over Inspector */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 40; display: none; justify-content: flex-end; }
+  .overlay.open { display: flex; }
+  .drawer { width: min(740px, 100vw); height: 100vh; overflow-y: auto; background: var(--surface); border-left: 1px solid var(--border); padding: 20px 24px; }
+  .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+  .drawer h2 { margin: 0; font-size: 18px; }
+  .section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .section h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip { font-size: 11.5px; padding: 2px 8px; border-radius: 5px; background: var(--card); border: 1px solid var(--border); }
+  .chip.miss { border-color: rgba(239,68,68,0.45); color: #fca5a5; }
+  .chip.hit { border-color: rgba(34,197,94,0.45); color: #86efac; }
+  .diff-item { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; font-size: 12.5px; }
+  .diff-old { background: rgba(239,68,68,0.12); color: #fecaca; padding: 5px 8px; border-radius: 5px; margin: 4px 0; }
+  .diff-new { background: rgba(34,197,94,0.12); color: #bbf7d0; padding: 5px 8px; border-radius: 5px; margin: 4px 0; }
+  .edit-box { width: 100%; min-height: 62px; margin-top: 4px; margin-bottom: 8px; resize: vertical; }
+
+  pre.console {
+    background: #070c17; border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; max-height: 240px; overflow: auto; font-size: 12px; white-space: pre-wrap; color: #cbd5e1; margin: 8px 0 0;
+  }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; z-index: 60;
+    background: #0f172a; border: 1px solid var(--accent); color: var(--text);
+    padding: 10px 14px; border-radius: 8px; font-size: 13px; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>JobAgent Pro v6</h1>
+    <span class="pill" id="activeModelPill">Loading...</span>
+    <span id="tokenInfo" style="color:var(--muted);font-size:12px;"></span>
+  </div>
+
+  <nav class="nav-tabs">
+    <button id="nav-board" class="active" onclick="switchTab('board')">1. Pipeline Board</button>
+    <button id="nav-setup" onclick="switchTab('setup')">2. Setup &amp; Groq</button>
+    <button id="nav-resume" onclick="switchTab('resume')">3. Master Resume &amp; PDF Audit</button>
+    <button id="nav-sources" onclick="switchTab('sources')">4. Sources &amp; Run</button>
+  </nav>
+
+  <div style="display:flex;gap:8px;align-items:center;">
+    <button class="subtle" onclick="triggerPipeline(true)" title="Zero-LLM ATS pass (0 tokens)">ATS Scan (Free)</button>
+    <button class="primary" id="topRunBtn" onclick="triggerPipeline(false)">Run Pipeline</button>
+  </div>
+</header>
+
+<main class="container">
+  <!-- Setup Readiness Checklist Bar -->
+  <section id="readinessBanner" class="banner" style="display:none;"></section>
+
+  <!-- ==================== TAB 1: KANBAN PIPELINE BOARD ==================== -->
+  <section id="tab-board" class="tab-panel active">
+    <section class="kpis" id="kpis"></section>
+    <section class="toolbar">
+      <div class="subtabs">
+        <button id="viewKanbanBtn" class="active" onclick="setBoardView('kanban')">Kanban Board</button>
+        <button id="viewTableBtn" onclick="setBoardView('table')">All Jobs / Triage</button>
+      </div>
+      <input id="q" type="search" placeholder="Search title, company, location, ATS keywords, reason..." oninput="renderBoard()" />
+      <select id="minScore" onchange="renderBoard()">
+        <option value="0">All LLM scores</option>
+        <option value="4">4+ / 5</option>
+        <option value="5">5 / 5 only</option>
+        <option value="3">3+ / 5</option>
+      </select>
+      <select id="minAts" onchange="renderBoard()">
+        <option value="0">Any ATS %</option>
+        <option value="30">ATS &ge; 30%</option>
+        <option value="50">ATS &ge; 50%</option>
+        <option value="70">ATS &ge; 70%</option>
+      </select>
+      <button onclick="switchTab('sources')">+ Paste JD / Add Source</button>
+    </section>
+    <section id="kanbanView" class="board"></section>
+    <section id="tableView" style="display:none;"></section>
+  </section>
+
+  <!-- ==================== TAB 2: SETUP & GROQ SETTINGS ==================== -->
+  <section id="tab-setup" class="tab-panel">
+    <div class="grid-2">
+      <div class="panel">
+        <h2>LLM Provider &amp; API Key <span class="badge b-ats" id="keyBadge">Checking...</span></h2>
+        <p class="help">Pick a preset below, paste your API key once (saved locally to <code>.env</code>), and click Test Connection. Zero YAML editing needed.</p>
+        <div class="preset-row">
+          <button class="preset-btn" onclick="applyPreset('groq')">Groq (Fast &amp; Default)</button>
+          <button class="preset-btn" onclick="applyPreset('gemini')">Gemini API</button>
+          <button class="preset-btn" onclick="applyPreset('ollama')">Ollama (Local &amp; Free)</button>
+          <button class="preset-btn" onclick="applyPreset('openrouter')">OpenRouter</button>
+          <button class="preset-btn" onclick="applyPreset('openai')">OpenAI</button>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label>OpenAI-Compatible Base URL</label><input id="cfgBaseUrl" /></div>
+          <div class="field"><label>API Key Env Var Name</label><input id="cfgKeyEnv" /></div>
+          <div class="field"><label>Scoring Model (fast/high-quota)</label><input id="cfgModel" /></div>
+          <div class="field"><label>Tailoring Model (higher quality)</label><input id="cfgTailorModel" /></div>
+          <div class="field"><label>Rate-Limit Cooldown (seconds, 0-60)</label><input id="cfgCooldown" type="number" min="0" max="60" step="0.5" /></div>
+          <div class="field"><label>Paste New API Key (saved to .env)</label><input id="cfgApiKeyInput" type="password" placeholder="Leave blank to keep existing key" /></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+          <button class="primary" onclick="saveSetupSettings()">Save LLM &amp; Settings</button>
+          <button class="green" id="testLlmBtn" onclick="testLlmConnection()">Test LLM Connection</button>
+        </div>
+        <div id="llmTestResult" style="margin-top:8px;font-size:12.5px;"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Scoring, Zero-LLM ATS Gate &amp; Export</h2>
+        <p class="help">The Stage-1 deterministic ATS pre-scorer runs in plain Python and blocks poor-fit roles before spending any Groq/LLM tokens.</p>
+        <div class="form-grid">
+          <div class="field"><label>Stage-1 ATS Pre-Scorer</label>
+            <select id="cfgAtsEnabled"><option value="true">Enabled (saves tokens)</option><option value="false">Disabled</option></select>
+          </div>
+          <div class="field"><label>Min ATS Pre-Score to Call LLM (0-100)</label><input id="cfgMinPreScore" type="number" min="0" max="100" /></div>
+          <div class="field"><label>Shortlist Min LLM Score (1-5)</label><input id="cfgMinScore" type="number" min="1" max="5" /></div>
+          <div class="field"><label>1-Page Resume Template</label>
+            <select id="cfgTemplate"><option value="executive">Executive (Consulting/MBA)</option><option value="modern">Modern (Tech/Product)</option></select>
+          </div>
+          <div class="field"><label>Page Size</label>
+            <select id="cfgPageSize"><option value="A4">A4 (India/Global)</option><option value="Letter">US Letter</option></select>
+          </div>
+          <div class="field"><label>Auto-Export PDF</label>
+            <select id="cfgAutoPdf"><option value="true">Yes (Chrome/WeasyPrint)</option><option value="false">HTML only</option></select>
+          </div>
+        </div>
+        <div class="field"><label>Indian Corporate Scoring Guidance (sent to LLM)</label><textarea id="cfgScoringNotes" rows="3"></textarea></div>
+        <div class="field"><label>Tracked ATS Extra Keywords (comma-separated)</label><input id="cfgExtraKw" /></div>
+      </div>
+
+      <div class="panel">
+        <h2>Title &amp; Location Pre-Filters</h2>
+        <p class="help">Applied locally right after fetching company boards so only relevant Indian/remote roles reach scoring.</p>
+        <div class="field"><label>Include Titles (comma-separated, leave blank for all)</label><textarea id="cfgIncTitles" rows="2"></textarea></div>
+        <div class="field"><label>Exclude Titles (comma-separated)</label><textarea id="cfgExcTitles" rows="2"></textarea></div>
+        <div class="field"><label>Allowed Locations (comma-separated)</label><textarea id="cfgLocations" rows="2"></textarea></div>
+        <button class="primary" onclick="saveSetupSettings()">Save All Settings</button>
+      </div>
+
+      <div class="panel">
+        <h2>Candidate Profile &amp; Phase-2 Status</h2>
+        <p class="help">Used for cover letters, outreach DMs, and (later) Phase-2 form autofill. Keep CTC &amp; notice period here—not on your 1-page resume.</p>
+        <div class="form-grid">
+          <div class="field"><label>Full Name</label><input id="profName" /></div>
+          <div class="field"><label>Email</label><input id="profEmail" /></div>
+          <div class="field"><label>Phone</label><input id="profPhone" /></div>
+          <div class="field"><label>Location</label><input id="profLocation" /></div>
+          <div class="field"><label>LinkedIn URL</label><input id="profLinkedin" /></div>
+          <div class="field"><label>Fallback Resume PDF Path</label><input id="profResumePath" /></div>
+          <div class="field"><label>Notice Period</label><input id="profNotice" placeholder="e.g. Immediate / 30 days" /></div>
+          <div class="field"><label>Current CTC</label><input id="profCurCtc" placeholder="e.g. 8 LPA / Student" /></div>
+          <div class="field"><label>Expected CTC</label><input id="profExpCtc" placeholder="e.g. 18-24 LPA" /></div>
+          <div class="field"><label>Work Authorization</label><input id="profAuth" /></div>
+        </div>
+        <h3>Phase-2 Browser Apply Automation</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;background:var(--card);padding:10px 12px;border-radius:8px;border:1px solid var(--border);margin-bottom:10px;">
+          <div>
+            <strong>Playwright Auto-Filler</strong>
+            <div style="font-size:12px;color:var(--muted);" id="phase2Info">Disabled as requested (install requirements-apply.txt when ready later).</div>
+          </div>
+          <select id="cfgApplyEnabled" style="width:auto;">
+            <option value="false">Disabled (Recommended Now)</option>
+            <option value="true">Enabled (Phase 2)</option>
+          </select>
+        </div>
+        <button class="primary" onclick="saveSetupSettings()">Save Profile &amp; Settings</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 3: MASTER RESUME & PDF AUDIT ==================== -->
+  <section id="tab-resume" class="tab-panel">
+    <div class="grid-2" style="grid-template-columns: 1.5fr 1fr;">
+      <div class="panel">
+        <h2>
+          <span>Structured 1-Page Master Resume</span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="subtle" onclick="previewMasterHtml()">Preview 1-Page HTML</button>
+            <button class="subtle" onclick="exportMasterPdf()">Export Master PDF</button>
+            <button class="primary" onclick="saveMasterResumeUI()">Save Master Resume</button>
+          </span>
+        </h2>
+        <p class="help">Your single source of truth saved to <code>master_resume.yaml</code>. Employers, titles, and dates are locked immutable during AI tailoring so the LLM can never hallucinate.</p>
+
+        <h3>Basics &amp; Summary</h3>
+        <div class="form-grid">
+          <div class="field"><label>Full Name</label><input id="mrName" /></div>
+          <div class="field"><label>Headline</label><input id="mrHeadline" /></div>
+          <div class="field"><label>Location</label><input id="mrLocation" /></div>
+          <div class="field"><label>Phone</label><input id="mrPhone" /></div>
+          <div class="field"><label>Email</label><input id="mrEmail" /></div>
+          <div class="field"><label>LinkedIn</label><input id="mrLinkedin" /></div>
+          <div class="field"><label>Portfolio / GitHub (optional)</label><input id="mrPortfolio" /></div>
+        </div>
+        <div class="field"><label>Professional Summary (2-3 crisp lines)</label><textarea id="mrSummary" rows="3"></textarea></div>
+
+        <h3>Education <button class="subtle" style="float:right;padding:2px 8px;" onclick="addEduRow()">+ Add Education</button></h3>
+        <div id="mrEduList"></div>
+
+        <h3>Experience <button class="subtle" style="float:right;padding:2px 8px;" onclick="addExpRow()">+ Add Role</button></h3>
+        <div id="mrExpList"></div>
+
+        <h3>Projects <button class="subtle" style="float:right;padding:2px 8px;" onclick="addProjRow()">+ Add Project</button></h3>
+        <div id="mrProjList"></div>
+
+        <h3>Skills &amp; Certifications <button class="subtle" style="float:right;padding:2px 8px;" onclick="addSkillRow()">+ Add Category</button></h3>
+        <div id="mrSkillsList"></div>
+
+        <div style="margin-top:12px;">
+          <button class="primary" onclick="saveMasterResumeUI()">Save Master Resume</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>pdfminer PDF ATS-Parse Auditor</h2>
+        <p class="help">Drop any existing PDF resume right here (or enter a path) to verify how real ATS engines parse it—catches scanned PDFs, garbled glyphs, multi-column issues, and page count.</p>
+        <div class="field">
+          <label>Option A: Upload Any PDF From Your Mac</label>
+          <input id="pdfFileUpload" type="file" accept="application/pdf" />
+        </div>
+        <div class="field">
+          <label>Option B: Or Audit a Local PDF Path</label>
+          <input id="pdfPathInput" placeholder="Leave blank for profile.resume_path or drafts/..." />
+        </div>
+        <div class="field">
+          <label>Optional: Compare Extracted PDF Against Tracked Job ID</label>
+          <input id="pdfJobIdInput" type="number" placeholder="e.g. 1" />
+        </div>
+        <button class="primary" onclick="runPdfAudit()">Run pdfminer Audit</button>
+        <div id="pdfAuditOut" style="margin-top:14px;"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 4: SOURCES, WATCHLIST & LIVE RUN ==================== -->
+  <section id="tab-sources" class="tab-panel">
+    <div class="grid-2">
+      <div class="panel">
+        <h2>Company ATS Watchlist (Zero Browser Scraping)</h2>
+        <p class="help">Add direct public ATS boards (Greenhouse, Lever, Ashby, Workday CXS, BambooHR) or single job URLs. Changes save directly to <code>config.yaml</code>.</p>
+        <div class="form-grid">
+          <div class="field"><label>Source Type</label>
+            <select id="srcType" onchange="updateSrcHint()">
+              <option value="greenhouse">Greenhouse (board token)</option>
+              <option value="lever">Lever (company slug)</option>
+              <option value="ashby">Ashby (company slug)</option>
+              <option value="workday">Workday (career portal URL)</option>
+              <option value="bamboohr">BambooHR (subdomain)</option>
+              <option value="job_url">Single Direct Job URL</option>
+            </select>
+          </div>
+          <div class="field"><label id="srcValLabel">Board Token / URL</label><input id="srcVal" placeholder="e.g. razorpay or boards.greenhouse.io/razorpay" /></div>
+          <div class="field"><label>Company Name</label><input id="srcCompany" placeholder="e.g. Razorpay" /></div>
+          <div class="field"><label>Future Phase-2 Apply Policy</label>
+            <select id="srcApply"><option value="auto">auto (direct ATS)</option><option value="manual">manual (review only)</option></select>
+          </div>
+          <div class="field" id="srcWdSearchWrap" style="display:none;"><label>Workday Search Text (optional)</label><input id="srcWdSearch" placeholder="e.g. Strategy" /></div>
+        </div>
+        <button class="primary" onclick="addWatchlistEntry()">+ Add Source</button>
+
+        <h3>Active Watchlist &amp; Direct URLs</h3>
+        <div id="watchlistDisplay"></div>
+
+        <h3>Optional Job Boards (JobSpy — Naukri / Indeed)</h3>
+        <div class="form-grid">
+          <div class="field"><label>JobSpy Enabled (requires <code>pip install python-jobspy</code>)</label>
+            <select id="jsEnabled"><option value="false">Disabled</option><option value="true">Enabled (always tagged manual)</option></select>
+          </div>
+          <div class="field"><label>Location</label><input id="jsLocation" /></div>
+          <div class="field"><label>Hours Old</label><input id="jsHours" type="number" /></div>
+        </div>
+        <div class="field"><label>Search Terms (comma-separated)</label><input id="jsTerms" /></div>
+        <button onclick="saveJobSpySettings()">Save JobSpy Settings</button>
+      </div>
+
+      <div>
+        <div class="panel">
+          <h2>Quick-Paste a Job Description</h2>
+          <p class="help">Found a role on LinkedIn or Naukri? Paste its JD here—zero scraping risk, instant ATS score + optional Groq 1-5 evaluation.</p>
+          <div class="form-grid">
+            <div class="field"><label>Job Title</label><input id="mTitle" placeholder="e.g. Strategy Analyst" /></div>
+            <div class="field"><label>Company</label><input id="mCompany" placeholder="e.g. Accenture Strategy" /></div>
+            <div class="field"><label>Location</label><input id="mLocation" placeholder="e.g. Bengaluru / Gurugram" /></div>
+            <div class="field"><label>Job URL (optional)</label><input id="mUrl" placeholder="https://..." /></div>
+          </div>
+          <div class="field"><label>Job Description Text</label><textarea id="mJd" rows="6" placeholder="Paste the full job description here..."></textarea></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button onclick="submitManualJob(false)">Save + Free ATS Score</button>
+            <button class="primary" onclick="submitManualJob(true)">Save + Full LLM Score</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Live Pipeline Runner <span class="badge b-muted" id="pipeBadge">Idle</span></h2>
+          <p class="help">Watch discovery, deduplication, Stage-1 ATS pre-scoring, and Stage-2 Groq/LLM scoring run live.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="primary" id="runFullBtn" onclick="triggerPipeline(false)">Run Full Pipeline (Find + ATS + LLM)</button>
+            <button onclick="triggerPipeline(true)">Run Free Pass (Find + ATS Only)</button>
+          </div>
+          <pre class="console" id="pipeConsole">Ready. Click a button above to start.</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Slide-over Job Inspector Drawer -->
+<div class="overlay" id="drawerOverlay" onclick="if(event.target===this) closeDrawer()">
+  <aside class="drawer" id="drawerContent"></aside>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const KANBAN_COLS = [
+  ["shortlisted", "Shortlisted"],
+  ["tailored", "Tailored"],
+  ["applied", "Applied"],
+  ["interview", "Interview"],
+  ["offer", "Offer"]
+];
+const ALL_STATUSES = ["new", "shortlisted", "tailored", "applied", "interview", "offer", "rejected", "ignored"];
+const PRESETS = {
+  groq:       { base_url: "https://api.groq.com/openai/v1", api_key_env: "GROQ_API_KEY", model: "llama-3.1-8b-instant", tailor_model: "llama-3.3-70b-versatile", cooldown_seconds: 3 },
+  gemini:     { base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", api_key_env: "GEMINI_API_KEY", model: "gemini-2.5-flash", tailor_model: "gemini-2.5-flash", cooldown_seconds: 3 },
+  ollama:     { base_url: "http://localhost:11434/v1", api_key_env: "OLLAMA_API_KEY", model: "qwen3:8b", tailor_model: "qwen3:8b", cooldown_seconds: 0 },
+  openrouter: { base_url: "https://openrouter.ai/api/v1", api_key_env: "OPENROUTER_API_KEY", model: "google/gemini-2.5-flash", tailor_model: "google/gemini-2.5-flash", cooldown_seconds: 2 },
+  openai:     { base_url: "https://api.openai.com/v1", api_key_env: "OPENAI_API_KEY", model: "gpt-4o-mini", tailor_model: "gpt-4o", cooldown_seconds: 1 }
+};
+
+let STATE = {
+  tab: "board", boardView: "kanban", activeJobId: null,
+  jobs: [], stats: {}, usage: {}, config: null, envStatus: {}, master: null, readiness: null, pollTimer: null
+};
+
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.style.display = "block";
+  clearTimeout(window._tTimer);
+  window._tTimer = setTimeout(() => { el.style.display = "none"; }, 3600);
+}
+async function api(url, opts = {}) {
+  const r = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+  return data;
+}
+
+function switchTab(t) {
+  STATE.tab = t;
+  ["board", "setup", "resume", "sources"].forEach(name => {
+    document.getElementById("tab-" + name).classList.toggle("active", name === t);
+    document.getElementById("nav-" + name).classList.toggle("active", name === t);
+  });
+}
+
+function setBoardView(v) {
+  STATE.boardView = v;
+  document.getElementById("viewKanbanBtn").classList.toggle("active", v === "kanban");
+  document.getElementById("viewTableBtn").classList.toggle("active", v === "table");
+  document.getElementById("kanbanView").style.display = v === "kanban" ? "grid" : "none";
+  document.getElementById("tableView").style.display = v === "table" ? "block" : "none";
+  renderBoard();
+}
+
+async function bootstrap() {
+  await Promise.all([loadSettings(), loadMasterResumeUI(), loadJobs()]);
+  // If first-time user hasn't set API key or master resume yet, guide straight to Setup
+  if (STATE.readiness && !STATE.readiness.has_api_key && STATE.jobs.length === 0) {
+    switchTab("setup");
+  }
+}
+
+async function loadJobs() {
+  const data = await api("/api/jobs");
+  STATE.jobs = data.jobs; STATE.stats = data.stats; STATE.usage = data.usage;
+  renderHeaderAndKpis();
+  renderBoard();
+  if (STATE.activeJobId) openDrawer(STATE.activeJobId, true);
+}
+
+async function loadSettings() {
+  const data = await api("/api/settings");
+  STATE.config = data.config;
+  STATE.envStatus = data.env_status;
+  STATE.readiness = data.readiness;
+  populateSetupForm();
+  populateSourcesForm();
+  renderReadiness();
+}
+
+function renderHeaderAndKpis() {
+  const u = STATE.usage || {};
+  document.getElementById("tokenInfo").textContent =
+    `LLM: ${u.calls || 0} calls · ${((u.prompt_tokens||0)+(u.completion_tokens||0)).toLocaleString()} tokens`;
+  const kpiItems = [
+    ["total", "Total"], ["shortlisted", "Shortlisted"], ["tailored", "Tailored"],
+    ["applied", "Applied"], ["interview", "Interview"], ["offer", "Offer"], ["new", "Inbox / New"]
+  ];
+  document.getElementById("kpis").innerHTML = kpiItems.map(([k, l]) =>
+    `<div class="kpi"><div class="num">${STATE.stats[k] || 0}</div><div class="lbl">${l}</div></div>`
+  ).join("");
+}
+
+function renderReadiness() {
+  const r = STATE.readiness;
+  if (!r) return;
+  const llm = (STATE.config && STATE.config.llm) || {};
+  document.getElementById("activeModelPill").textContent = `${llm.api_key_env === "GROQ_API_KEY" ? "Groq" : "LLM"}: ${llm.model || "?"}`;
+  const banner = document.getElementById("readinessBanner");
+  banner.style.display = "flex";
+  const allReady = r.has_api_key && r.has_resume && r.source_count > 0;
+  banner.className = "banner" + (allReady ? " ready" : "");
+  banner.innerHTML = `
+    <div class="steps-row">
+      <strong style="font-size:12.5px;">${allReady ? "All systems ready:" : "Quick Setup Checklist:"}</strong>
+      <span class="step-chip ${r.has_api_key ? 'done' : 'todo'}" onclick="switchTab('setup')">
+        ${r.has_api_key ? "&#10003;" : "1."} API Key (${esc(r.api_key_env)})
+      </span>
+      <span class="step-chip ${r.has_resume ? 'done' : 'todo'}" onclick="switchTab('resume')">
+        ${r.has_resume ? "&#10003;" : "2."} Master Resume
+      </span>
+      <span class="step-chip ${r.source_count > 0 ? 'done' : 'todo'}" onclick="switchTab('sources')">
+        ${r.source_count > 0 ? "&#10003;" : "3."} Sources (${r.source_count})
+      </span>
+      <span class="step-chip done" onclick="switchTab('setup')">
+        PDF Engine: ${esc(r.pdf_engine)}
+      </span>
+    </div>
+    <div style="font-size:12px;color:var(--muted);">Phase-2 Auto-Apply: <strong>${r.apply_enabled ? "ON" : "OFF (Safe)"}</strong></div>
+  `;
+}
+
+// ==================== TAB 2: SETUP ====================
+function applyPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  document.getElementById("cfgBaseUrl").value = p.base_url;
+  document.getElementById("cfgKeyEnv").value = p.api_key_env;
+  document.getElementById("cfgModel").value = p.model;
+  document.getElementById("cfgTailorModel").value = p.tailor_model;
+  document.getElementById("cfgCooldown").value = p.cooldown_seconds;
+  toast(`Applied ${name.toUpperCase()} preset — paste your API key and click Save.`);
+}
+
+function populateSetupForm() {
+  const c = STATE.config || {};
+  const llm = c.llm || {}, ats = c.ats || {}, sc = c.scoring || {}, fl = c.filters || {}, re = c.resume_export || {}, pr = c.profile || {}, ap = c.apply_automation || {};
+  document.getElementById("cfgBaseUrl").value = llm.base_url || "";
+  document.getElementById("cfgKeyEnv").value = llm.api_key_env || "GROQ_API_KEY";
+  document.getElementById("cfgModel").value = llm.model || "";
+  document.getElementById("cfgTailorModel").value = llm.tailor_model || "";
+  document.getElementById("cfgCooldown").value = llm.cooldown_seconds ?? 3;
+  document.getElementById("cfgApiKeyInput").value = "";
+
+  const keyEnv = llm.api_key_env || "GROQ_API_KEY";
+  const masked = (STATE.envStatus || {})[keyEnv] || "";
+  const isLocal = (llm.base_url || "").includes("localhost") || (llm.base_url || "").includes("127.0.0.1");
+  const kb = document.getElementById("keyBadge");
+  if (isLocal) { kb.textContent = "Local Ollama (No key needed)"; kb.className = "badge b-ok"; }
+  else if (masked) { kb.textContent = `${keyEnv}: ${masked}`; kb.className = "badge b-ok"; }
+  else { kb.textContent = `${keyEnv} not set`; kb.className = "badge b-warn"; }
+
+  document.getElementById("cfgAtsEnabled").value = String(ats.enabled !== false);
+  document.getElementById("cfgMinPreScore").value = ats.min_pre_score ?? 20;
+  document.getElementById("cfgMinScore").value = sc.min_score ?? 4;
+  document.getElementById("cfgScoringNotes").value = (sc.notes || "").trim();
+  document.getElementById("cfgExtraKw").value = (ats.extra_keywords || []).join(", ");
+  document.getElementById("cfgTemplate").value = re.template || "executive";
+  document.getElementById("cfgPageSize").value = re.page_size || "A4";
+  document.getElementById("cfgAutoPdf").value = String(re.auto_pdf !== false);
+
+  document.getElementById("cfgIncTitles").value = (fl.include_titles || []).join(", ");
+  document.getElementById("cfgExcTitles").value = (fl.exclude_titles || []).join(", ");
+  document.getElementById("cfgLocations").value = (fl.locations || []).join(", ");
+
+  document.getElementById("profName").value = pr.full_name || "";
+  document.getElementById("profEmail").value = pr.email || "";
+  document.getElementById("profPhone").value = pr.phone || "";
+  document.getElementById("profLocation").value = pr.location || "";
+  document.getElementById("profLinkedin").value = pr.linkedin || "";
+  document.getElementById("profResumePath").value = pr.resume_path || "~/resume.pdf";
+  document.getElementById("profNotice").value = pr.notice_period || "";
+  document.getElementById("profCurCtc").value = pr.current_ctc || "";
+  document.getElementById("profExpCtc").value = pr.expected_ctc || "";
+  document.getElementById("profAuth").value = pr.work_authorization || "";
+  document.getElementById("cfgApplyEnabled").value = String(Boolean(ap.enabled));
+}
+
+const splitCsv = s => (s || "").split(",").map(x => x.trim()).filter(Boolean);
+
+async function saveSetupSettings() {
+  const c = JSON.parse(JSON.stringify(STATE.config || {}));
+  c.llm = {
+    ...(c.llm || {}),
+    base_url: document.getElementById("cfgBaseUrl").value.trim(),
+    api_key_env: document.getElementById("cfgKeyEnv").value.trim() || "GROQ_API_KEY",
+    model: document.getElementById("cfgModel").value.trim(),
+    tailor_model: document.getElementById("cfgTailorModel").value.trim(),
+    cooldown_seconds: Number(document.getElementById("cfgCooldown").value || 0),
+  };
+  c.ats = {
+    ...(c.ats || {}),
+    enabled: document.getElementById("cfgAtsEnabled").value === "true",
+    min_pre_score: Number(document.getElementById("cfgMinPreScore").value || 0),
+    extra_keywords: splitCsv(document.getElementById("cfgExtraKw").value),
+  };
+  c.scoring = {
+    ...(c.scoring || {}),
+    min_score: Number(document.getElementById("cfgMinScore").value || 4),
+    notes: document.getElementById("cfgScoringNotes").value.trim(),
+  };
+  c.filters = {
+    include_titles: splitCsv(document.getElementById("cfgIncTitles").value),
+    exclude_titles: splitCsv(document.getElementById("cfgExcTitles").value),
+    locations: splitCsv(document.getElementById("cfgLocations").value),
+  };
+  c.resume_export = {
+    template: document.getElementById("cfgTemplate").value,
+    page_size: document.getElementById("cfgPageSize").value,
+    auto_pdf: document.getElementById("cfgAutoPdf").value === "true",
+  };
+  c.profile = {
+    full_name: document.getElementById("profName").value.trim(),
+    email: document.getElementById("profEmail").value.trim(),
+    phone: document.getElementById("profPhone").value.trim(),
+    location: document.getElementById("profLocation").value.trim(),
+    linkedin: document.getElementById("profLinkedin").value.trim(),
+    resume_path: document.getElementById("profResumePath").value.trim() || "~/resume.pdf",
+    notice_period: document.getElementById("profNotice").value.trim(),
+    current_ctc: document.getElementById("profCurCtc").value.trim(),
+    expected_ctc: document.getElementById("profExpCtc").value.trim(),
+    work_authorization: document.getElementById("profAuth").value.trim(),
+  };
+  c.apply_automation = { ...(c.apply_automation || {}), enabled: document.getElementById("cfgApplyEnabled").value === "true" };
+
+  const newKey = document.getElementById("cfgApiKeyInput").value.trim();
+  const env_updates = {};
+  if (newKey) env_updates[c.llm.api_key_env] = newKey;
+
+  try {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ config: c, env_updates }) });
+    toast("Settings saved to config.yaml" + (newKey ? " & API key saved to .env" : ""));
+    await loadSettings();
+  } catch (e) { toast("Save failed: " + e.message); }
+}
+
+async function testLlmConnection() {
+  const btn = document.getElementById("testLlmBtn");
+  const out = document.getElementById("llmTestResult");
+  btn.disabled = true; btn.textContent = "Testing...";
+  out.innerHTML = '<span style="color:var(--muted);">Sending test ping...</span>';
+  try {
+    await saveSetupSettings();
+    const res = await api("/api/llm/test", { method: "POST" });
+    out.innerHTML = `<div class="diff-new"><strong>Connected!</strong> Model: <code>${esc(res.model)}</code> &middot; Latency: ${res.latency_ms}ms &middot; Reply: "${esc(res.reply)}"</div>`;
+  } catch (e) {
+    out.innerHTML = `<div class="diff-old"><strong>Connection failed:</strong> ${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Test LLM Connection";
+  }
+}
+
+// ==================== TAB 3: VISUAL MASTER RESUME ====================
+async function loadMasterResumeUI() {
+  const data = await api("/api/master-resume");
+  STATE.master = data.master || { basics: {}, summary: "", education: [], experience: [], projects: [], skills: {} };
+  const m = STATE.master, b = m.basics || {};
+  document.getElementById("mrName").value = b.name || "";
+  document.getElementById("mrHeadline").value = b.headline || "";
+  document.getElementById("mrLocation").value = b.location || "";
+  document.getElementById("mrPhone").value = b.phone || "";
+  document.getElementById("mrEmail").value = b.email || "";
+  document.getElementById("mrLinkedin").value = b.linkedin || "";
+  document.getElementById("mrPortfolio").value = b.portfolio || "";
+  document.getElementById("mrSummary").value = (m.summary || "").trim();
+  renderMasterRepeating();
+}
+
+function renderMasterRepeating() {
+  const m = STATE.master;
+  document.getElementById("mrEduList").innerHTML = (m.education || []).map((e, i) => `
+    <div class="rep-card" data-edu-idx="${i}">
+      <div class="rep-head"><strong>Education #${i+1}</strong><button class="danger" style="padding:2px 8px;" onclick="removeMasterItem('education',${i})">Remove</button></div>
+      <div class="form-grid">
+        <div class="field"><label>Degree</label><input class="edu-degree" value="${esc(e.degree)}" /></div>
+        <div class="field"><label>Institution</label><input class="edu-inst" value="${esc(e.institution)}" /></div>
+        <div class="field"><label>Dates</label><input class="edu-dates" value="${esc(e.dates)}" /></div>
+      </div>
+      <div class="field" style="margin:0;"><label>Details / Focus / CGPA</label><input class="edu-details" value="${esc(e.details)}" /></div>
+    </div>`).join("");
+
+  document.getElementById("mrExpList").innerHTML = (m.experience || []).map((x, i) => `
+    <div class="rep-card" data-exp-idx="${i}" data-exp-id="${esc(x.id || ('exp_'+(i+1)))}">
+      <div class="rep-head"><strong>Experience #${i+1}</strong><button class="danger" style="padding:2px 8px;" onclick="removeMasterItem('experience',${i})">Remove</button></div>
+      <div class="form-grid">
+        <div class="field"><label>Role</label><input class="exp-role" value="${esc(x.role)}" /></div>
+        <div class="field"><label>Company</label><input class="exp-co" value="${esc(x.company)}" /></div>
+        <div class="field"><label>Location</label><input class="exp-loc" value="${esc(x.location)}" /></div>
+        <div class="field"><label>Dates</label><input class="exp-dates" value="${esc(x.dates)}" /></div>
+      </div>
+      <div class="field" style="margin:0;"><label>Impact Bullets (one per line)</label><textarea class="exp-bullets" rows="3">${esc((x.bullets||[]).join("\n"))}</textarea></div>
+    </div>`).join("");
+
+  document.getElementById("mrProjList").innerHTML = (m.projects || []).map((p, i) => `
+    <div class="rep-card" data-proj-idx="${i}" data-proj-id="${esc(p.id || ('proj_'+(i+1)))}">
+      <div class="rep-head"><strong>Project #${i+1}</strong><button class="danger" style="padding:2px 8px;" onclick="removeMasterItem('projects',${i})">Remove</button></div>
+      <div class="form-grid">
+        <div class="field"><label>Title</label><input class="proj-title" value="${esc(p.title)}" /></div>
+        <div class="field"><label>Organization / Context</label><input class="proj-org" value="${esc(p.org)}" /></div>
+        <div class="field"><label>Dates</label><input class="proj-dates" value="${esc(p.dates)}" /></div>
+      </div>
+      <div class="field" style="margin:0;"><label>Bullets (one per line)</label><textarea class="proj-bullets" rows="2">${esc((p.bullets||[]).join("\n"))}</textarea></div>
+    </div>`).join("");
+
+  const skEntries = Object.entries(m.skills || {});
+  document.getElementById("mrSkillsList").innerHTML = skEntries.map(([cat, items], i) => `
+    <div class="rep-card" data-skill-idx="${i}">
+      <div class="form-grid" style="grid-template-columns: 1fr 2fr auto;align-items:end;">
+        <div class="field" style="margin:0;"><label>Category</label><input class="sk-cat" value="${esc(cat)}" /></div>
+        <div class="field" style="margin:0;"><label>Skills (comma-separated)</label><input class="sk-vals" value="${esc((items||[]).join(', '))}" /></div>
+        <button class="danger" style="height:33px;" onclick="removeSkillRow(${i})">&times;</button>
+      </div>
+    </div>`).join("");
+}
+
+function collectMasterFromDom() {
+  const education = [...document.querySelectorAll("[data-edu-idx]")].map(el => ({
+    degree: el.querySelector(".edu-degree").value.trim(),
+    institution: el.querySelector(".edu-inst").value.trim(),
+    dates: el.querySelector(".edu-dates").value.trim(),
+    details: el.querySelector(".edu-details").value.trim()
+  })).filter(e => e.degree || e.institution);
+
+  const experience = [...document.querySelectorAll("[data-exp-idx]")].map((el, i) => ({
+    id: el.dataset.expId || ("exp_" + (i + 1)),
+    role: el.querySelector(".exp-role").value.trim(),
+    company: el.querySelector(".exp-co").value.trim(),
+    location: el.querySelector(".exp-loc").value.trim(),
+    dates: el.querySelector(".exp-dates").value.trim(),
+    bullets: el.querySelector(".exp-bullets").value.split("\n").map(x => x.trim()).filter(Boolean)
+  })).filter(x => x.role || x.company);
+
+  const projects = [...document.querySelectorAll("[data-proj-idx]")].map((el, i) => ({
+    id: el.dataset.projId || ("proj_" + (i + 1)),
+    title: el.querySelector(".proj-title").value.trim(),
+    org: el.querySelector(".proj-org").value.trim(),
+    dates: el.querySelector(".proj-dates").value.trim(),
+    bullets: el.querySelector(".proj-bullets").value.split("\n").map(x => x.trim()).filter(Boolean)
+  })).filter(p => p.title);
+
+  const skills = {};
+  [...document.querySelectorAll("[data-skill-idx]")].forEach(el => {
+    const cat = el.querySelector(".sk-cat").value.trim();
+    const vals = splitCsv(el.querySelector(".sk-vals").value);
+    if (cat && vals.length) skills[cat] = vals;
+  });
+
+  return {
+    template_placeholder: false,
+    basics: {
+      name: document.getElementById("mrName").value.trim(),
+      headline: document.getElementById("mrHeadline").value.trim(),
+      location: document.getElementById("mrLocation").value.trim(),
+      phone: document.getElementById("mrPhone").value.trim(),
+      email: document.getElementById("mrEmail").value.trim(),
+      linkedin: document.getElementById("mrLinkedin").value.trim(),
+      portfolio: document.getElementById("mrPortfolio").value.trim(),
+    },
+    summary: document.getElementById("mrSummary").value.trim(),
+    education, experience, projects, skills
+  };
+}
+
+function addEduRow() { STATE.master = collectMasterFromDom(); STATE.master.education.push({degree:"",institution:"",dates:"",details:""}); renderMasterRepeating(); }
+function addExpRow() { STATE.master = collectMasterFromDom(); STATE.master.experience.push({id:"exp_"+(STATE.master.experience.length+1),role:"",company:"",location:"",dates:"",bullets:[]}); renderMasterRepeating(); }
+function addProjRow() { STATE.master = collectMasterFromDom(); STATE.master.projects.push({id:"proj_"+(STATE.master.projects.length+1),title:"",org:"",dates:"",bullets:[]}); renderMasterRepeating(); }
+function addSkillRow() { STATE.master = collectMasterFromDom(); STATE.master.skills["Category " + (Object.keys(STATE.master.skills).length+1)] = []; renderMasterRepeating(); }
+function removeMasterItem(sec, i) { STATE.master = collectMasterFromDom(); STATE.master[sec].splice(i, 1); renderMasterRepeating(); }
+function removeSkillRow(i) {
+  STATE.master = collectMasterFromDom();
+  const keys = Object.keys(STATE.master.skills);
+  delete STATE.master.skills[keys[i]];
+  renderMasterRepeating();
+}
+
+async function saveMasterResumeUI() {
+  const payload = collectMasterFromDom();
+  try {
+    await api("/api/master-resume", { method: "POST", body: JSON.stringify({ master: payload }) });
+    STATE.master = payload;
+    toast("Master resume saved to master_resume.yaml!");
+    await loadSettings();
+  } catch (e) { toast("Save failed: " + e.message); }
+}
+
+async function previewMasterHtml() {
+  await saveMasterResumeUI();
+  window.open("/api/master-resume/preview", "_blank");
+}
+
+async function exportMasterPdf() {
+  await saveMasterResumeUI();
+  try {
+    const res = await api("/api/master-resume/pdf", { method: "POST" });
+    if (res.ok) {
+      toast(`Exported ${res.pdf_path} via ${res.engine}`);
+      window.open("/api/master-resume/pdf-file", "_blank");
+    } else {
+      toast(res.detail || "PDF export unavailable — open HTML Preview and Print -> Save as PDF");
+    }
+  } catch (e) { toast("PDF export error: " + e.message); }
+}
+
+async function runPdfAudit(overridePath = null, overrideJobId = null) {
+  const out = document.getElementById("pdfAuditOut");
+  out.innerHTML = '<div style="color:var(--muted);">Running pdfminer ATS audit...</div>';
+  try {
+    const fileInput = document.getElementById("pdfFileUpload");
+    let pdf_base64 = null, filename = null;
+    if (!overridePath && fileInput.files && fileInput.files[0]) {
+      const f = fileInput.files[0];
+      filename = f.name;
+      pdf_base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(f);
+      });
+    }
+    const pdf_path = overridePath || document.getElementById("pdfPathInput").value.trim() || null;
+    const jidRaw = overrideJobId != null ? String(overrideJobId) : document.getElementById("pdfJobIdInput").value.trim();
+    const res = await api("/api/check-pdf", {
+      method: "POST",
+      body: JSON.stringify({ pdf_path, pdf_base64, filename, job_id: jidRaw ? Number(jidRaw) : null })
+    });
+    const issues = (res.issues || []).map(i => `<div class="diff-item"><strong>[${esc(i.severity.toUpperCase())}] ${esc(i.check)}:</strong> ${esc(i.message)}</div>`).join("");
+    const atsHtml = res.ats_match ? `<div class="diff-item"><strong>Extracted PDF vs JD ATS Score:</strong> <span class="badge b-ats">${res.ats_match.ats_score}%</span></div>` : "";
+    out.innerHTML = `
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+        <span class="badge ${res.verdict==='PASS'?'b-ok':(res.verdict==='WARN'?'b-warn':'s1')}">${esc(res.verdict)} (${res.health_score}/100)</span>
+        <span style="color:var(--muted);font-size:12px;">${res.page_count} page(s) · ${res.word_count} words · Sections: ${(res.detected_sections||[]).join(", ")}</span>
+      </div>
+      ${atsHtml}
+      ${issues || '<div class="diff-new">No ATS parsing issues found — clean single-page machine-readable PDF!</div>'}
+      <details style="margin-top:8px;"><summary style="cursor:pointer;color:var(--accent);font-size:12px;">Inspect Raw pdfminer Extracted Text</summary>
+        <pre class="console">${esc(res.extracted_text_preview)}</pre></details>
+    `;
+  } catch (e) {
+    out.innerHTML = `<div class="diff-old">${esc(e.message)}</div>`;
+  }
+}
+
+// ==================== TAB 4: SOURCES & LIVE PIPELINE ====================
+function updateSrcHint() {
+  const t = document.getElementById("srcType").value;
+  const hints = {
+    greenhouse: ["Board Token or URL", "e.g. razorpay or boards.greenhouse.io/razorpay"],
+    lever:      ["Company Slug or URL", "e.g. meesho or jobs.lever.co/meesho"],
+    ashby:      ["Company Slug or URL", "e.g. linear or jobs.ashbyhq.com/linear"],
+    workday:    ["Workday Career Portal URL", "e.g. https://accenture.wd3.myworkdayjobs.com/en-US/AccentureCareers"],
+    bamboohr:   ["BambooHR Subdomain", "e.g. companyname (from companyname.bamboohr.com)"],
+    job_url:    ["Direct Job Posting URL", "https://..."]
+  };
+  document.getElementById("srcValLabel").textContent = hints[t][0];
+  document.getElementById("srcVal").placeholder = hints[t][1];
+  document.getElementById("srcWdSearchWrap").style.display = t === "workday" ? "block" : "none";
+}
+
+function populateSourcesForm() {
+  const c = STATE.config || {};
+  const wl = c.watchlist || {};
+  const rows = [];
+  (wl.greenhouse || []).forEach((x, i) => rows.push({ kind: "greenhouse", idx: i, title: x.company || x.board, val: x.board, mode: x.apply || "auto" }));
+  (wl.lever || []).forEach((x, i) => rows.push({ kind: "lever", idx: i, title: x.company || x.slug, val: x.slug, mode: x.apply || "auto" }));
+  (wl.ashby || []).forEach((x, i) => rows.push({ kind: "ashby", idx: i, title: x.company || x.slug, val: x.slug, mode: x.apply || "auto" }));
+  (wl.workday || []).forEach((x, i) => rows.push({ kind: "workday", idx: i, title: x.company || "Workday", val: x.url + (x.search_text ? ` [search: ${x.search_text}]` : ""), mode: x.apply || "manual" }));
+  (wl.bamboohr || []).forEach((x, i) => rows.push({ kind: "bamboohr", idx: i, title: x.company || x.subdomain, val: x.subdomain, mode: x.apply || "auto" }));
+  (c.job_urls || []).forEach((x, i) => {
+    const u = typeof x === "string" ? x : x.url;
+    const co = typeof x === "string" ? "Direct URL" : (x.company || "Direct URL");
+    const m = typeof x === "string" ? "manual" : (x.apply || "manual");
+    rows.push({ kind: "job_url", idx: i, title: co, val: u, mode: m });
+  });
+
+  document.getElementById("watchlistDisplay").innerHTML = rows.length ? rows.map(r => `
+    <div class="source-row">
+      <div style="overflow:hidden;">
+        <span class="badge b-ats">${esc(r.kind)}</span>
+        <span class="badge b-muted">${esc(r.mode)}</span>
+        <strong style="margin-left:6px;">${esc(r.title)}</strong>
+        <div style="font-size:11.5px;color:var(--muted);word-break:break-all;">${esc(r.val)}</div>
+      </div>
+      <button class="danger" style="padding:3px 8px;" onclick="removeWatchlistEntry('${r.kind}', ${r.idx})">Remove</button>
+    </div>`).join("") : '<div class="help">No watchlist boards yet. Add one above or paste a JD on the right.</div>';
+
+  const js = c.jobspy || {};
+  document.getElementById("jsEnabled").value = String(Boolean(js.enabled));
+  document.getElementById("jsLocation").value = js.location || "India";
+  document.getElementById("jsHours").value = js.hours_old ?? 72;
+  document.getElementById("jsTerms").value = (js.search_terms || []).join(", ");
+}
+
+async function addWatchlistEntry() {
+  const kind = document.getElementById("srcType").value;
+  const val = document.getElementById("srcVal").value.trim();
+  const company = document.getElementById("srcCompany").value.trim();
+  const apply = document.getElementById("srcApply").value;
+  const wdSearch = document.getElementById("srcWdSearch").value.trim();
+  if (!val) { toast("Enter a board token or URL first."); return; }
+
+  const c = JSON.parse(JSON.stringify(STATE.config || {}));
+  c.watchlist = c.watchlist || { greenhouse: [], lever: [], ashby: [], workday: [], bamboohr: [] };
+  if (kind === "greenhouse") (c.watchlist.greenhouse = c.watchlist.greenhouse || []).push({ board: val, company: company || val, apply });
+  else if (kind === "lever") (c.watchlist.lever = c.watchlist.lever || []).push({ slug: val, company: company || val, apply });
+  else if (kind === "ashby") (c.watchlist.ashby = c.watchlist.ashby || []).push({ slug: val, company: company || val, apply });
+  else if (kind === "workday") (c.watchlist.workday = c.watchlist.workday || []).push({ url: val, company: company || "Workday", search_text: wdSearch, limit: 20, apply });
+  else if (kind === "bamboohr") (c.watchlist.bamboohr = c.watchlist.bamboohr || []).push({ subdomain: val, company: company || val, apply });
+  else (c.job_urls = c.job_urls || []).push({ url: val, company: company || "", apply });
+
+  await api("/api/settings", { method: "POST", body: JSON.stringify({ config: c, env_updates: {} }) });
+  document.getElementById("srcVal").value = "";
+  document.getElementById("srcCompany").value = "";
+  toast(`Added ${kind} source!`);
+  await loadSettings();
+}
+
+async function removeWatchlistEntry(kind, idx) {
+  const c = JSON.parse(JSON.stringify(STATE.config || {}));
+  if (kind === "job_url") c.job_urls.splice(idx, 1);
+  else c.watchlist[kind].splice(idx, 1);
+  await api("/api/settings", { method: "POST", body: JSON.stringify({ config: c, env_updates: {} }) });
+  toast("Removed source.");
+  await loadSettings();
+}
+
+async function saveJobSpySettings() {
+  const c = JSON.parse(JSON.stringify(STATE.config || {}));
+  c.jobspy = {
+    ...(c.jobspy || {}),
+    enabled: document.getElementById("jsEnabled").value === "true",
+    location: document.getElementById("jsLocation").value.trim() || "India",
+    hours_old: Number(document.getElementById("jsHours").value || 72),
+    search_terms: splitCsv(document.getElementById("jsTerms").value),
+  };
+  await api("/api/settings", { method: "POST", body: JSON.stringify({ config: c, env_updates: {} }) });
+  toast("Saved JobSpy settings.");
+  await loadSettings();
+}
+
+async function submitManualJob(runLlm) {
+  try {
+    const payload = {
+      title: document.getElementById("mTitle").value,
+      company: document.getElementById("mCompany").value,
+      location: document.getElementById("mLocation").value,
+      url: document.getElementById("mUrl").value,
+      apply_mode: "manual",
+      jd: document.getElementById("mJd").value,
+      run_llm: runLlm
+    };
+    const res = await api("/api/jobs/manual", { method: "POST", body: JSON.stringify(payload) });
+    document.getElementById("mTitle").value = ""; document.getElementById("mCompany").value = "";
+    document.getElementById("mUrl").value = ""; document.getElementById("mJd").value = "";
+    toast(`Saved job #${res.job_id} — ATS ${res.ats_score ?? "-"}% ${res.score ? "| LLM "+res.score+"/5" : ""}`);
+    await loadJobs();
+    switchTab("board");
+    openDrawer(res.job_id);
+  } catch (e) { toast("Add failed: " + e.message); }
+}
+
+async function triggerPipeline(atsOnly) {
+  try {
+    await api("/api/pipeline/run", { method: "POST", body: JSON.stringify({ ats_only: Boolean(atsOnly) }) });
+    toast(atsOnly ? "Started Free ATS-only run..." : "Started Full Pipeline (Find + ATS + LLM)...");
+    switchTab("sources");
+    pollPipeline();
+  } catch (e) { toast("Pipeline error: " + e.message); }
+}
+
+async function pollPipeline() {
+  clearTimeout(STATE.pollTimer);
+  try {
+    const st = await api("/api/pipeline/status");
+    const badge = document.getElementById("pipeBadge");
+    badge.textContent = st.running ? "Running..." : (st.last_error ? "Error" : "Idle");
+    badge.className = "badge " + (st.running ? "b-warn" : (st.last_error ? "s1" : "b-ok"));
+    document.getElementById("topRunBtn").disabled = st.running;
+    document.getElementById("runFullBtn").disabled = st.running;
+    document.getElementById("pipeConsole").textContent = (st.logs || []).join("\n") || "Ready.";
+    if (st.running) {
+      STATE.pollTimer = setTimeout(pollPipeline, 1200);
+    } else {
+      await loadJobs();
+    }
+  } catch (e) {}
+}
+
+// ==================== TAB 1: BOARD & INSPECTOR ====================
+function getFilteredJobs() {
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const minS = Number(document.getElementById("minScore").value);
+  const minA = Number(document.getElementById("minAts").value);
+  return STATE.jobs.filter(j => {
+    if (minS > 0 && (j.score || 0) < minS) return false;
+    if (minA > 0 && (j.ats_score || 0) < minA) return false;
+    if (q) {
+      const hay = [j.title, j.company, j.location, j.reason, j.source, (j.ats_matched||[]).join(" "), (j.matched_skills||[]).join(" ")].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderBoard() {
+  const jobs = getFilteredJobs();
+  if (STATE.boardView === "kanban") {
+    document.getElementById("kanbanView").innerHTML = KANBAN_COLS.map(([status, label]) => {
+      const colJobs = jobs.filter(j => j.status === status);
+      return `<div class="col" data-status="${status}"
+        ondragover="event.preventDefault();this.classList.add('drag-over')"
+        ondragleave="this.classList.remove('drag-over')"
+        ondrop="onDropCard(event, '${status}', this)">
+        <div class="col-head"><span>${label}</span><span class="col-count">${colJobs.length}</span></div>
+        ${colJobs.map(j => `
+          <div class="card" draggable="true" ondragstart="event.dataTransfer.setData('text/plain', '${j.id}')" onclick="openDrawer(${j.id})">
+            <div class="card-top">
+              <div>
+                <span class="badge ${j.score ? 's'+j.score : 'b-muted'}">${j.score != null ? j.score+'/5' : 'Unscored'}</span>
+                ${j.ats_score != null ? `<span class="badge b-ats">ATS ${j.ats_score}%</span>` : ""}
+              </div>
+              <span class="badge b-muted">${esc(j.source)}</span>
+            </div>
+            <div class="card-title">${esc(j.title || "(Untitled)")}</div>
+            <div class="card-co">${esc(j.company || "Unknown")} ${j.location ? "· " + esc(j.location) : ""}</div>
+            ${j.reason ? `<div class="card-reason">${esc(j.reason)}</div>` : ""}
+            <div class="card-foot">
+              <span>#${j.id} · ${esc(j.apply_mode)}</span>
+              <span>${j.tailored_pdf_path ? "PDF ready" : (j.tailored_html_path ? "HTML ready" : (j.draft_path ? "Draft" : ""))}</span>
+            </div>
+          </div>`).join("")}
+      </div>`;
+    }).join("");
+  } else {
+    document.getElementById("tableView").innerHTML = `<table>
+      <thead><tr><th>ID</th><th>Scores</th><th>Role &amp; Company</th><th>Status</th><th>Source &amp; Artifacts</th></tr></thead>
+      <tbody>${jobs.map(j => `<tr style="cursor:pointer;" onclick="openDrawer(${j.id})">
+        <td>#${j.id}</td>
+        <td><span class="badge ${j.score?'s'+j.score:'b-muted'}">${j.score!=null?j.score+'/5':'-'}</span>
+            ${j.ats_score!=null?`<div style="margin-top:4px"><span class="badge b-ats">ATS ${j.ats_score}%</span></div>`:""}</td>
+        <td><strong>${esc(j.title)}</strong> @ ${esc(j.company)}<div style="color:var(--muted);font-size:12px;">${esc(j.location)}</div>
+            <div style="font-size:12px;color:#cbd5e1;">${esc(j.reason)}</div></td>
+        <td><span class="badge b-muted" style="text-transform:capitalize;">${esc(j.status)}</span></td>
+        <td><div style="color:var(--muted);font-size:12px;">${esc(j.source)} (${esc(j.apply_mode)})</div>
+            ${j.tailored_html_path ? `<span class="badge b-ok">1-Page HTML</span>` : ""}
+            ${j.tailored_pdf_path ? `<span class="badge b-ok">PDF</span>` : ""}</td>
+      </tr>`).join("") || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:30px;">No jobs yet. Go to Sources &amp; Run to fetch or paste a JD.</td></tr>'}</tbody></table>`;
+  }
+}
+
+async function onDropCard(ev, newStatus, colEl) {
+  ev.preventDefault(); colEl.classList.remove("drag-over");
+  const id = Number(ev.dataTransfer.getData("text/plain"));
+  if (!id) return;
+  try {
+    await api(`/api/jobs/${id}/status`, { method: "POST", body: JSON.stringify({ status: newStatus }) });
+    toast(`Moved #${id} -> ${newStatus}`);
+    await loadJobs();
+  } catch (e) { toast("Error: " + e.message); }
+}
+
+async function openDrawer(id, silent = false) {
+  STATE.activeJobId = id;
+  try {
+    const data = await api(`/api/jobs/${id}`);
+    const j = data.job, diff = data.diff, bundle = data.tailored_bundle;
+    const statusOpts = ALL_STATUSES.map(s => `<option value="${s}" ${j.status===s?'selected':''}>${s}</option>`).join("");
+    const atsHits = (j.ats_matched||[]).map(k => `<span class="chip hit">${esc(k)}</span>`).join("");
+    const atsMiss = (j.ats_missing||[]).map(k => `<span class="chip miss">${esc(k)}</span>`).join("");
+
+    let diffHtml = "";
+    if (diff && diff.changes) {
+      const shift = (diff.ats_before != null && diff.ats_after != null)
+        ? `<span class="badge b-ok">ATS Shift: ${diff.ats_before}% &rarr; ${diff.ats_after}%</span>` : "";
+      diffHtml = `<div class="section">
+        <h3>Before / After Resume Diff (${diff.change_count} change(s)) ${shift}</h3>
+        ${diff.changes.map(c => `<div class="diff-item">
+          <strong>${esc(c.section)} &mdash; ${esc(c.label)}</strong>
+          <div class="diff-old"><strong>Before:</strong> ${esc(c.before || "(none)")}</div>
+          <div class="diff-new"><strong>After:</strong> ${esc(c.after || "(removed)")}</div>
+        </div>`).join("") || '<div style="color:var(--muted);">No differences from master resume.</div>'}
+      </div>`;
+    }
+
+    let editorHtml = "";
+    if (bundle && bundle.resume) {
+      const r = bundle.resume, ex = bundle.extras || {};
+      const expEditors = (r.experience || []).map((e, idx) => `
+        <div style="margin-bottom:10px;">
+          <label style="font-size:12px;color:var(--muted);">${esc(e.role)} @ ${esc(e.company)} (one bullet per line)</label>
+          <textarea class="edit-box" data-exp-id="${esc(e.id || idx)}">${esc((e.bullets||[]).join("\n"))}</textarea>
+        </div>`).join("");
+      const projEditors = (r.projects || []).map((p, idx) => `
+        <div style="margin-bottom:10px;">
+          <label style="font-size:12px;color:var(--muted);">Project: ${esc(p.title)} (one bullet per line)</label>
+          <textarea class="edit-box" data-proj-id="${esc(p.id || idx)}">${esc((p.bullets||[]).join("\n"))}</textarea>
+        </div>`).join("");
+
+      editorHtml = `<div class="section">
+        <h3>Inline Resume Editor &amp; Instant Re-render</h3>
+        <label style="font-size:12px;color:var(--muted);">Summary</label>
+        <textarea class="edit-box" id="editSummary">${esc(r.summary || "")}</textarea>
+        ${expEditors}${projEditors}
+        <button class="primary" onclick="saveResumeEdits(${j.id})">Save Edits &amp; Re-render HTML/PDF</button>
+      </div>
+      <div class="section">
+        <h3>Cover Letter &amp; Recruiter Outreach DM</h3>
+        <div style="margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:12px;">Cover Letter</strong>
+            <button class="subtle" onclick="copyText('clText')">Copy</button></div>
+          <pre class="console" id="clText">${esc(ex.cover_letter || "")}</pre>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:12px;">Recruiter DM</strong>
+            <button class="subtle" onclick="copyText('dmText')">Copy</button></div>
+          <pre class="console" id="dmText">${esc(ex.outreach_dm || "")}</pre>
+        </div>
+      </div>`;
+    }
+
+    document.getElementById("drawerContent").innerHTML = `
+      <div class="drawer-head">
+        <div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+            <span class="badge ${j.score?'s'+j.score:'b-muted'}">LLM ${j.score!=null?j.score+'/5':'-'}</span>
+            ${j.ats_score!=null?`<span class="badge b-ats">ATS ${j.ats_score}%</span>`:""}
+            <span class="badge b-muted">${esc(j.source)} · ${esc(j.apply_mode)}</span>
+          </div>
+          <h2>${esc(j.title || "(Untitled)")}</h2>
+          <div style="color:var(--muted);">${esc(j.company || "Unknown")} ${j.location ? "· " + esc(j.location) : ""}</div>
+        </div>
+        <button class="subtle" onclick="closeDrawer()">&times; Close</button>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="dStatus" onchange="updateStatusFromDrawer(${j.id})">${statusOpts}</select>
+        ${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener"><button>Open Job &nearr;</button></a>` : ""}
+        <button class="primary" id="tailorBtn" onclick="tailorJob(${j.id})">${j.tailored_html_path ? "Re-Tailor with LLM" : "Tailor 1-Page Resume"}</button>
+        ${j.tailored_html_path ? `<a href="/api/jobs/${j.id}/artifact/html" target="_blank"><button>Preview 1-Page HTML</button></a>` : ""}
+        ${j.tailored_pdf_path ? `<a href="/api/jobs/${j.id}/artifact/pdf" target="_blank"><button>Download PDF</button></a>` : ""}
+        ${j.tailored_pdf_path ? `<button class="subtle" onclick="auditTailoredPdf('${esc(j.tailored_pdf_path)}', ${j.id})">Audit PDF</button>` : ""}
+      </div>
+
+      <div class="section">
+        <h3>Fit Summary &amp; Notes</h3>
+        <p style="margin:0 0 8px;">${esc(j.reason || "Not LLM-scored yet.")}</p>
+        <div style="display:flex;gap:8px;">
+          <input id="dNotes" style="flex:1;" value="${esc(j.notes || "")}" placeholder="Interview date, referral, follow-up notes..." />
+          <button onclick="saveNotes(${j.id})">Save Notes</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Deterministic ATS Keywords (Zero-LLM)</h3>
+        <div class="chips">${atsHits || '<span style="color:var(--muted);">None computed</span>'}</div>
+        ${atsMiss ? `<div style="margin-top:8px;font-size:11.5px;color:var(--muted);">Missing JD keywords:</div><div class="chips" style="margin-top:4px;">${atsMiss}</div>` : ""}
+      </div>
+
+      ${diffHtml}
+      ${editorHtml}
+
+      <div class="section">
+        <h3>Job Description Excerpt</h3>
+        <pre class="console">${esc((j.jd || "").slice(0, 4000))}</pre>
+      </div>
+    `;
+    document.getElementById("drawerOverlay").classList.add("open");
+  } catch (e) { if (!silent) toast("Failed to open job: " + e.message); }
+}
+
+function closeDrawer() { STATE.activeJobId = null; document.getElementById("drawerOverlay").classList.remove("open"); }
+function copyText(elId) { navigator.clipboard.writeText(document.getElementById(elId).textContent); toast("Copied!"); }
+function auditTailoredPdf(relPath, jid) { closeDrawer(); switchTab("resume"); document.getElementById("pdfPathInput").value = relPath; document.getElementById("pdfJobIdInput").value = String(jid); runPdfAudit(relPath, jid); }
+
+async function updateStatusFromDrawer(id) {
+  const status = document.getElementById("dStatus").value;
+  await api(`/api/jobs/${id}/status`, { method: "POST", body: JSON.stringify({ status }) });
+  toast(`Status -> ${status}`); await loadJobs();
+}
+async function saveNotes(id) {
+  const status = document.getElementById("dStatus").value, note = document.getElementById("dNotes").value;
+  await api(`/api/jobs/${id}/status`, { method: "POST", body: JSON.stringify({ status, note, replace_notes: true }) });
+  toast("Notes saved"); await loadJobs();
+}
+async function tailorJob(id) {
+  const btn = document.getElementById("tailorBtn");
+  btn.disabled = true; btn.textContent = "Tailoring...";
+  try {
+    const res = await api(`/api/jobs/${id}/tailor`, { method: "POST" });
+    toast(`Tailored! ${res.change_count} diff change(s)`);
+    await loadJobs();
+  } catch (e) { toast("Tailor failed: " + e.message); }
+  finally { btn.disabled = false; }
+}
+async function saveResumeEdits(id) {
+  const summary = document.getElementById("editSummary").value;
+  const experience_edits = [...document.querySelectorAll("[data-exp-id]")].map(el => ({ id: el.dataset.expId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
+  const project_edits = [...document.querySelectorAll("[data-proj-id]")].map(el => ({ id: el.dataset.projId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
+  try {
+    const res = await api(`/api/jobs/${id}/resume-edits`, { method: "POST", body: JSON.stringify({ summary, experience_edits, project_edits }) });
+    toast(`Re-rendered HTML/PDF (${res.change_count} diff changes)`); await loadJobs();
+  } catch (e) { toast("Save failed: " + e.message); }
+}
+
+bootstrap();
+</script>
+</body>
+</html>
+"""
+
+
+def _hydrate_job(row: dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    for k in ("ats_matched", "ats_missing", "matched_skills", "gaps"):
+        try:
+            item[k] = json.loads(item.get(k) or "[]")
+        except Exception:
+            item[k] = []
+    return item
+
+
+def _compute_readiness(cfg: dict[str, Any], root: pathlib.Path) -> dict[str, Any]:
+    llm = cfg.get("llm") or {}
+    base_url = llm.get("base_url") or ""
+    key_env = llm.get("api_key_env", "GROQ_API_KEY")
+    is_local = "localhost" in base_url or "127.0.0.1" in base_url
+    has_api_key = is_local or bool(os.environ.get(key_env))
+
+    master = load_master_resume(root / "master_resume.yaml")
+    res_txt = root / "resume.txt"
+    txt_ok = res_txt.exists() and bool(res_txt.read_text(encoding="utf-8").strip()) and not res_txt.read_text(encoding="utf-8").lstrip().startswith(("[OPTIONAL", "[REPLACE"))
+    has_resume = bool(master or txt_ok)
+
+    wl = cfg.get("watchlist") or {}
+    source_count = (
+        sum(len(wl.get(k) or []) for k in ("greenhouse", "lever", "ashby", "workday", "bamboohr"))
+        + len(cfg.get("job_urls") or [])
+        + (1 if (cfg.get("jobspy") or {}).get("enabled") else 0)
+        + (1 if (cfg.get("adzuna") or {}).get("enabled") else 0)
+        + (len(list((root / "jds").glob("*.txt"))) if (root / "jds").exists() else 0)
+    )
+    chrome = _find_chrome_binary()
+    pdf_engine = pathlib.Path(chrome).name if chrome else "HTML Print"
+    return {
+        "api_key_env": key_env,
+        "has_api_key": has_api_key,
+        "has_resume": has_resume,
+        "source_count": source_count,
+        "pdf_engine": pdf_engine,
+        "apply_enabled": bool((cfg.get("apply_automation") or {}).get("enabled", False)),
+    }
+
+
+def create_app(root: pathlib.Path = ROOT) -> Any:
+    """Build and return the local FastAPI Control Center application."""
+    from fastapi import FastAPI, HTTPException
+    from fastapi.responses import FileResponse, HTMLResponse
+    from pydantic import BaseModel
+
+    app = FastAPI(title="JobAgent Pro v6 — Control Center")
+    db = JobDB(root / "jobs.db")
+    pipeline_lock = threading.Lock()
+    pipe_state: dict[str, Any] = {"running": False, "logs": [], "last_error": None}
+
+    def _log(msg: str) -> None:
+        stamp = datetime.datetime.now().strftime("%H:%M:%S")
+        pipe_state["logs"].append(f"[{stamp}] {msg}")
+        pipe_state["logs"] = pipe_state["logs"][-80:]
+
+    class SettingsIn(BaseModel):
+        config: dict[str, Any]
+        env_updates: dict[str, str] = {}
+
+    class MasterResumeIn(BaseModel):
+        master: dict[str, Any]
+
+    class StatusUpdate(BaseModel):
+        status: str
+        note: str | None = None
+        replace_notes: bool = False
+
+    class ManualJobIn(BaseModel):
+        title: str = ""
+        company: str = ""
+        location: str = ""
+        url: str = ""
+        jd: str = ""
+        apply_mode: str = "manual"
+        run_llm: bool = False
+
+    class ResumeEditIn(BaseModel):
+        summary: str = ""
+        experience_edits: list[dict[str, Any]] = []
+        project_edits: list[dict[str, Any]] = []
+
+    class PdfAuditIn(BaseModel):
+        pdf_path: str | None = None
+        pdf_base64: str | None = None
+        filename: str | None = None
+        job_id: int | None = None
+
+    class PipelineRunIn(BaseModel):
+        ats_only: bool = False
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> str:
+        return UI_HTML
+
+    @app.get("/api/settings")
+    def get_settings() -> dict[str, Any]:
+        cfg = load_config(root / "config.yaml")
+        env_keys = ["GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ADZUNA_APP_ID", "NOTIFY_WEBHOOK_URL"]
+        key_env = (cfg.get("llm") or {}).get("api_key_env")
+        if key_env and key_env not in env_keys:
+            env_keys.append(key_env)
+        env_status = {k: mask_secret(os.environ.get(k)) for k in env_keys}
+        return {
+            "config": cfg,
+            "env_status": env_status,
+            "readiness": _compute_readiness(cfg, root),
+        }
+
+    @app.post("/api/settings")
+    def post_settings(body: SettingsIn) -> dict[str, Any]:
+        save_config(body.config, root / "config.yaml")
+        for k, v in (body.env_updates or {}).items():
+            if v.strip():
+                save_env_var(k, v.strip(), root / ".env")
+        cfg = load_config(root / "config.yaml")
+        return {"ok": True, "readiness": _compute_readiness(cfg, root)}
+
+    @app.post("/api/llm/test")
+    def test_llm() -> dict[str, Any]:
+        cfg = load_config(root / "config.yaml")
+        llm = LLMClient(cfg, db=db)
+        llm.cooldown_seconds = 0
+        t0 = time.perf_counter()
+        try:
+            reply = llm.ask_text("Reply with exactly: OK", "Ping", max_tokens=20, temperature=0.0, task="ping")
+            ms = int((time.perf_counter() - t0) * 1000)
+            return {"ok": True, "model": llm.model, "reply": reply[:80], "latency_ms": ms}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/master-resume")
+    def get_master() -> dict[str, Any]:
+        m = load_master_resume(root / "master_resume.yaml", allow_placeholder=True)
+        return {"master": m}
+
+    @app.post("/api/master-resume")
+    def post_master(body: MasterResumeIn) -> dict[str, Any]:
+        save_master_resume(body.master, root / "master_resume.yaml")
+        return {"ok": True}
+
+    @app.get("/api/master-resume/preview", response_class=HTMLResponse)
+    def preview_master() -> str:
+        cfg = load_config(root / "config.yaml")
+        m = load_master_resume(root / "master_resume.yaml", allow_placeholder=True) or {}
+        exp = cfg.get("resume_export") or {}
+        return render_resume_html(m, template=exp.get("template", "executive"), page_size=exp.get("page_size", "A4"))
+
+    @app.post("/api/master-resume/pdf")
+    def build_master_pdf() -> dict[str, Any]:
+        cfg = load_config(root / "config.yaml")
+        m = load_master_resume(root / "master_resume.yaml", allow_placeholder=True) or {}
+        exp = cfg.get("resume_export") or {}
+        out_dir = root / "drafts"
+        out_dir.mkdir(exist_ok=True)
+        html_path = out_dir / "master_resume.html"
+        pdf_path = out_dir / "master_resume.pdf"
+        html_path.write_text(
+            render_resume_html(m, template=exp.get("template", "executive"), page_size=exp.get("page_size", "A4")),
+            encoding="utf-8",
+        )
+        ok, engine = export_html_to_pdf(html_path, pdf_path)
+        if not ok:
+            return {"ok": False, "detail": engine}
+        return {"ok": True, "pdf_path": str(pdf_path.relative_to(root)), "engine": engine}
+
+    @app.get("/api/master-resume/pdf-file")
+    def download_master_pdf() -> Any:
+        pdf_path = root / "drafts" / "master_resume.pdf"
+        if not pdf_path.exists():
+            raise HTTPException(status_code=404, detail="Master PDF not generated yet.")
+        return FileResponse(path=str(pdf_path), media_type="application/pdf")
+
+    @app.get("/api/jobs")
+    def list_jobs() -> dict[str, Any]:
+        rows = db.list_jobs(min_score=None, status=None, only_open=False, limit=500)
+        slim = [_hydrate_job({k: v for k, v in r.items() if k != "jd"}) for r in rows]
+        return {"jobs": slim, "stats": db.stats(), "usage": db.usage_summary()}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: int) -> dict[str, Any]:
+        row = db.get_job(job_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        diff_data = None
+        if row.get("diff_path") and (root / row["diff_path"]).exists():
+            try:
+                diff_data = json.loads((root / row["diff_path"]).read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        bundle = None
+        if row.get("tailored_json_path") and (root / row["tailored_json_path"]).exists():
+            try:
+                bundle = json.loads((root / row["tailored_json_path"]).read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {"job": _hydrate_job(row), "diff": diff_data, "tailored_bundle": bundle}
+
+    @app.post("/api/jobs/{job_id}/status")
+    def update_status(job_id: int, body: StatusUpdate) -> dict[str, Any]:
+        if body.status not in VALID_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Invalid status: {body.status}")
+        if not db.update_status(job_id, body.status, note=body.note, replace_notes=body.replace_notes):
+            raise HTTPException(status_code=404, detail="Job not found")
+        db.export_files(root)
+        return {"ok": True, "job_id": job_id, "status": body.status}
+
+    @app.post("/api/jobs/manual")
+    def add_manual_job(body: ManualJobIn) -> dict[str, Any]:
+        cfg = load_config(root / "config.yaml")
+        jd = (body.jd or "").strip()
+        if not jd and body.url.strip():
+            try:
+                from .extractors import fetch_url_text
+                jd = fetch_url_text(body.url.strip())
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=f"Could not fetch URL (paste JD text instead): {e}")
+        if not jd:
+            raise HTTPException(status_code=400, detail="Provide either a job URL or JD text.")
+
+        _, jid = db.upsert_found({
+            "source": "manual_ui",
+            "title": body.title,
+            "company": body.company,
+            "location": body.location,
+            "url": body.url,
+            "jd": jd,
+            "apply_mode": body.apply_mode if body.apply_mode in ("manual", "auto") else "manual",
+        })
+        job = db.get_job(jid)
+        try:
+            resume = load_resume()
+        except SystemExit as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        llm = LLMClient(cfg, db=db) if body.run_llm else None
+        out = score_single_job(job, cfg, db, llm, resume, skip_llm=not body.run_llm)
+        db.export_files(root)
+        return {"ok": True, "job_id": jid, **out}
+
+    @app.post("/api/jobs/{job_id}/tailor")
+    def tailor_one(job_id: int) -> dict[str, Any]:
+        row = db.get_job(job_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        cfg = load_config(root / "config.yaml")
+        try:
+            resume = load_resume()
+        except SystemExit as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        master = load_master_resume(root / "master_resume.yaml")
+        llm = LLMClient(cfg, db=db)
+        try:
+            res = tailor_single_job(row, cfg, db, llm, resume, master, root)
+            db.export_files(root)
+            return {"ok": True, **res}
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/jobs/{job_id}/resume-edits")
+    def save_resume_edits(job_id: int, body: ResumeEditIn) -> dict[str, Any]:
+        row = db.get_job(job_id)
+        if not row or not row.get("tailored_json_path"):
+            raise HTTPException(status_code=404, detail="No structured tailored resume found for this job yet.")
+        bundle_path = root / row["tailored_json_path"]
+        if not bundle_path.exists():
+            raise HTTPException(status_code=404, detail="Tailored JSON file missing on disk.")
+        cfg = load_config(root / "config.yaml")
+        master = load_master_resume(root / "master_resume.yaml", allow_placeholder=True)
+        if not master:
+            raise HTTPException(status_code=400, detail="master_resume.yaml is required for structured edits.")
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+        tailored = bundle["resume"]
+        if body.summary.strip():
+            tailored["summary"] = body.summary.strip()
+        exp_map = {str(e.get("id")): e.get("bullets") or [] for e in body.experience_edits}
+        for idx, e in enumerate(tailored.get("experience") or []):
+            k = str(e.get("id") or idx)
+            if k in exp_map:
+                e["bullets"] = [str(b).strip() for b in exp_map[k] if str(b).strip()]
+        proj_map = {str(p.get("id")): p.get("bullets") or [] for p in body.project_edits}
+        for idx, p in enumerate(tailored.get("projects") or []):
+            k = str(p.get("id") or idx)
+            if k in proj_map:
+                p["bullets"] = [str(b).strip() for b in proj_map[k] if str(b).strip()]
+
+        res = rerender_tailored_artifacts(row, master, tailored, bundle.get("extras") or {}, cfg, db, root)
+        db.export_files(root)
+        return {"ok": True, **res}
+
+    @app.get("/api/jobs/{job_id}/artifact/{kind}")
+    def get_artifact(job_id: int, kind: str) -> Any:
+        row = db.get_job(job_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        col_map = {
+            "html": ("tailored_html_path", "text/html"),
+            "pdf": ("tailored_pdf_path", "application/pdf"),
+            "packet": ("draft_path", "text/markdown"),
+            "diff": ("diff_path", "application/json"),
+        }
+        if kind not in col_map:
+            raise HTTPException(status_code=400, detail="Invalid artifact kind")
+        col, media = col_map[kind]
+        rel = (row.get(col) or "").strip()
+        if not rel or not (root / rel).exists():
+            raise HTTPException(status_code=404, detail=f"Artifact '{kind}' not generated yet.")
+        return FileResponse(path=str(root / rel), media_type=media)
+
+    @app.post("/api/check-pdf")
+    def check_pdf_endpoint(body: PdfAuditIn) -> dict[str, Any]:
+        cfg = load_config(root / "config.yaml")
+        jd_text = None
+        if body.job_id is not None:
+            j = db.get_job(body.job_id)
+            if j:
+                jd_text = j.get("jd")
+        extra_kw = (cfg.get("ats") or {}).get("extra_keywords") or []
+
+        if body.pdf_base64:
+            try:
+                raw = base64.b64decode(body.pdf_base64)
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=f"Invalid PDF upload: {e}")
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                tf.write(raw)
+                tmp_path = pathlib.Path(tf.name)
+            try:
+                report = audit_pdf_resume(tmp_path, jd_text=jd_text, extra_keywords=extra_kw)
+                report["pdf_path"] = body.filename or "uploaded.pdf"
+                return report
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+        target = body.pdf_path or (cfg.get("profile") or {}).get("resume_path") or "~/resume.pdf"
+        cand = pathlib.Path(target).expanduser()
+        if not cand.is_absolute() and (root / target).exists():
+            cand = root / target
+        try:
+            return audit_pdf_resume(cand, jd_text=jd_text, extra_keywords=extra_kw)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/pipeline/status")
+    def pipeline_status() -> dict[str, Any]:
+        return pipe_state
+
+    @app.post("/api/pipeline/run")
+    def run_pipeline_bg(body: PipelineRunIn) -> dict[str, Any]:
+        if not pipeline_lock.acquire(blocking=False):
+            return {"ok": False, "message": "Pipeline is already running."}
+
+        pipe_state["running"] = True
+        pipe_state["last_error"] = None
+        pipe_state["logs"] = []
+
+        def _worker() -> None:
+            try:
+                cfg = load_config(root / "config.yaml")
+                _log("Starting discovery across configured ATS watchlists, JobSpy, Adzuna, direct URLs & jds/...")
+                from .extractors import discover_all
+                discovered = discover_all(cfg, root)
+                new_count = 0
+                for job in discovered:
+                    is_new, _ = db.upsert_found(job)
+                    if is_new:
+                        new_count += 1
+                _log(f"Discovery complete: {len(discovered)} fetched, {new_count} new job(s) added to jobs.db.")
+
+                resume = load_resume()
+                llm = None if body.ats_only else LLMClient(cfg, db=db)
+                mode_str = "Zero-LLM ATS pre-scorer only (0 tokens)" if body.ats_only else f"ATS pre-scorer -> {llm.model} (cooldown {llm.cooldown_seconds}s)"
+                _log(f"Scoring unscored jobs via {mode_str}...")
+                summary = score_jobs(cfg, db, llm, resume, rescore=False, ats_only=body.ats_only)
+                _log(
+                    f"Scoring done: {summary['scored']} processed | "
+                    f"{summary['llm_calls']} LLM call(s) | {summary['ats_filtered']} filtered at 0 token cost."
+                )
+                db.export_files(root)
+                _log("Exported applications.csv & scored.json. All done!")
+            except BaseException as e:
+                pipe_state["last_error"] = str(e)
+                _log(f"ERROR: {e}")
+            finally:
+                pipe_state["running"] = False
+                pipeline_lock.release()
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True, "message": "Pipeline started."}
+
+    return app
+
+
+def serve_ui(cfg: dict[str, Any], host: str | None = None, port: int | None = None, open_browser: bool = False) -> None:
+    import sys
+    import webbrowser
+
+    try:
+        import uvicorn  # type: ignore
+    except ImportError:
+        sys.exit("FastAPI / Uvicorn not installed. Run: pip install -r requirements.txt")
+
+    ui_cfg = cfg.get("ui") or {}
+    h = host or ui_cfg.get("host", "127.0.0.1")
+    p = int(port or ui_cfg.get("port", 8765))
+    url = f"http://{h}:{p}"
+    print(f"Starting JobAgent Pro v6 Control Center at {url}  (Press Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    app = create_app(ROOT)
+    uvicorn.run(app, host=h, port=p, log_level="warning")

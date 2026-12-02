@@ -1,0 +1,70 @@
+# ==============================================================================
+# Structured 1-Page Corporate Master Resume (Source of Truth for Tailoring & PDF Export)
+# Replace the placeholder entries below with your real details.
+# Strictly grounded: JobAgent Pro NEVER invents employers, roles, dates, or metrics.
+# ==============================================================================
+template_placeholder: true   # Change to `false` once you fill in your real details
+
+basics:
+  name: "YOUR FULL NAME"
+  headline: "MBA Candidate | Strategy, Consulting & Product"
+  location: "Chennai, India"
+  phone: "+91-9876543210"
+  email: "you@example.com"
+  linkedin: "linkedin.com/in/yourhandle"
+  portfolio: ""
+
+summary: >
+  MBA candidate with prior software development and strategy consulting internship experience,
+  specializing in market-entry strategy, operational transformation, and data-backed product execution.
+
+education:
+  - degree: "Master of Business Administration (MBA)"
+    institution: "Department of Management Studies, Example Institute"
+    dates: "2025 - 2027"
+    details: "Focus: Strategy, Information Systems, Product Management & Marketing"
+  - degree: "Bachelor of Computer Applications (BCA)"
+    institution: "Example University"
+    dates: "2019 - 2022"
+    details: ""
+
+experience:
+  - id: "exp_1"
+    role: "Summer Consulting Intern"
+    company: "Example Consulting Firm"
+    location: "Chennai, India"
+    dates: "May 2026 - Jul 2026"
+    bullets:
+      - "Built a 37-page market-entry and backward-integration strategy report evaluating unit economics and vendor readiness for an enterprise energy client."
+      - "Designed a structured supply-chain procurement framework improving feedstock visibility across regional suppliers."
+  - id: "exp_2"
+    role: "Junior Software Developer & Program Coordinator"
+    company: "Example Telecom Tech LLC"
+    location: "Remote / India"
+    dates: "Sep 2022 - Oct 2023"
+    bullets:
+      - "Built 3 customer-facing web portals and an automated invoicing workflow in JavaScript, HTML, and CSS, cutting manual billing effort."
+      - "Onboarded 10+ international carriers and received the Quarterly Excellence Award for delivering a Dynamic IVR module ahead of schedule."
+
+projects:
+  - id: "proj_1"
+    title: "AI Customer Service & RAG Prototype"
+    org: "Academic Product Project"
+    dates: "Nov 2026"
+    bullets:
+      - "Built and deployed a retrieval-augmented customer support web app benchmarking multiple LLMs on accuracy and latency."
+
+skills:
+  "Strategy & Product":
+    - "Market Entry & Competitive Analysis"
+    - "Supply Chain & Procurement Strategy"
+    - "Product Roadmapping & Usability A/B Testing"
+    - "Stakeholder Management"
+  "Analytics & Tech":
+    - "SQL"
+    - "Python"
+    - "Tableau"
+    - "HTML / CSS / JavaScript / Next.js"
+  "Certifications":
+    - "Lean Six Sigma Green Belt"
+    - "McKinsey.org Forward Program"

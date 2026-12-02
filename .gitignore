@@ -1,0 +1,31 @@
+# Python & Virtualenv
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# macOS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Secrets & Personal Local Config (auto-copied from *.example.* on first run)
+.env
+config.yaml
+master_resume.yaml
+resume.txt
+answers.json
+
+# Local Runtime Data & Generated Artifacts
+.browser/
+jobs.db
+jobs.db-journal
+jobs.json
+scored.json
+applications.csv
+dashboard.html
+drafts/
+screenshots/
+jds/*.txt

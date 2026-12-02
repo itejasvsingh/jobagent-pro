@@ -1,0 +1,135 @@
+# ==============================================================================
+# JobAgent Pro v6 — Configuration
+# Tip: You can edit everything below visually inside the Web UI (`Setup` & `Sources` tabs).
+# ==============================================================================
+
+llm:
+  # Default: Groq (fast OpenAI-compatible inference)
+  base_url: https://api.groq.com/openai/v1
+  api_key_env: GROQ_API_KEY
+  model: llama-3.1-8b-instant
+  tailor_model: llama-3.3-70b-versatile
+  cooldown_seconds: 3
+  max_retries: 3
+
+  # Alternative presets (switchable with 1 click inside the Web UI Setup tab):
+  # Gemini API:  base_url=https://generativelanguage.googleapis.com/v1beta/openai/  api_key_env=GEMINI_API_KEY  model=gemini-2.5-flash
+  # Ollama:      base_url=http://localhost:11434/v1                                  api_key_env=OLLAMA_API_KEY  model=qwen3:8b  cooldown_seconds=0
+  # OpenRouter:  base_url=https://openrouter.ai/api/v1                               api_key_env=OPENROUTER_API_KEY model=google/gemini-2.5-flash
+
+ats:
+  enabled: true
+  min_pre_score: 20
+  extra_keywords:
+    - strategy
+    - consulting
+    - product management
+    - market entry
+    - stakeholder management
+    - sql
+    - python
+    - tableau
+
+scoring:
+  min_score: 4
+  max_jd_chars: 10000
+  notes: >
+    Account for Indian corporate hiring norms: role seniority, required domain
+    and tools, academic/certification signals, and a realistic CTC band for the level.
+
+filters:
+  include_titles:
+    - strategy
+    - consultant
+    - product
+    - business analyst
+    - program manager
+    - chief of staff
+    - associate
+    - operations
+    - marketing
+  exclude_titles:
+    - staff engineer
+    - principal engineer
+    - senior software
+    - sde iii
+    - director
+    - vice president
+    - intern
+  locations:
+    - india
+    - bengaluru
+    - bangalore
+    - mumbai
+    - delhi
+    - gurugram
+    - gurgaon
+    - noida
+    - hyderabad
+    - chennai
+    - pune
+    - remote
+
+resume_export:
+  template: executive
+  page_size: A4
+  auto_pdf: true
+
+ui:
+  host: 127.0.0.1
+  port: 8765
+
+watchlist:
+  greenhouse: []
+  lever: []
+  ashby: []
+  workday: []
+  bamboohr: []
+
+jobspy:
+  enabled: false
+  sites:
+    - naukri
+    - indeed
+  search_terms:
+    - "Strategy Consultant"
+    - "Associate Product Manager"
+    - "Management Consultant"
+  location: "India"
+  country_indeed: "India"
+  hours_old: 72
+  results_wanted: 15
+
+adzuna:
+  enabled: false
+  country: "in"
+  queries:
+    - what: "Strategy Consultant"
+      where: "India"
+    - what: "Product Manager"
+      where: "Bengaluru"
+  results_per_query: 15
+
+job_urls: []
+
+notifications:
+  enabled: false
+  provider: discord
+  webhook_env: NOTIFY_WEBHOOK_URL
+
+apply_automation:
+  enabled: false
+  max_steps: 8
+  headless: false
+
+profile:
+  full_name: ""
+  email: ""
+  phone: ""
+  location: ""
+  linkedin: ""
+  resume_path: ~/resume.pdf
+  notice_period: ""
+  current_ctc: ""
+  expected_ctc: ""
+  work_authorization: "Authorized to work in India"

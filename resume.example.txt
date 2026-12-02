@@ -1,0 +1,7 @@
+[OPTIONAL PLAIN-TEXT FALLBACK — RECOMMENDED: FILL OUT `master_resume.yaml` INSTEAD]
+If `master_resume.yaml` has `template_placeholder: false`, JobAgent Pro automatically
+generates plain-text resume context from `master_resume.yaml` AND unlocks structured
+1-page HTML/PDF resume tailoring with before/after diffs.
+
+Alternatively, you can paste your plain-text 1-page resume directly into this file
+to run ATS pre-scoring, LLM scoring, and Markdown tailoring without YAML.

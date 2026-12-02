@@ -1,0 +1,11 @@
+openai>=1.30.0
+pyyaml>=6.0.1
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+pdfminer.six>=20231228
+fastapi>=0.111.0
+uvicorn>=0.30.0
+# Optional: uncomment to enable Naukri / Indeed / LinkedIn discovery via JobSpy
+# python-jobspy>=1.1.75
+# Optional: pure-Python HTML->PDF engine (not needed if Google Chrome / Chromium is installed on macOS)
+# weasyprint>=62.0

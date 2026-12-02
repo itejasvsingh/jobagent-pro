@@ -1,0 +1,2 @@
+# Phase-2 ONLY: install later when you want browser form-filling (`python agent.py apply`)
+playwright>=1.45.0

@@ -1,10 +1,10 @@
 # JobAgent Pro
 
-A lightweight, macOS-native AI job-operations app combining **direct ATS discovery**, **Zero-LLM ATS pre-scoring**, **`pdfminer` PDF auditing**, **1-page tailored HTML/PDF resume export with before/after diffs**, and a **4-tab local web UI** — with **zero Docker, zero Node build step, and zero manual YAML editing**.
+A lightweight, macOS-native AI job-operations app combining **direct ATS discovery**, **Zero-LLM ATS pre-scoring**, **`pdfminer` PDF auditing**, **1-page tailored HTML/PDF resume export with before/after diffs**, and a **simple 4-tab local web UI** — with **zero Docker, zero Node build step, and zero manual YAML editing**.
 
 ## Highlights
 
-- **Zero-YAML Local Control Center (`python agent.py ui --open`):** 4-tab FastAPI web app (`Pipeline Board`, `Setup & Groq`, `Master Resume & PDF Audit`, `Sources & Run`) with live readiness checklist and console logs.
+- **Zero-YAML Local Control Center (`python agent.py ui --open`):** FastAPI web app with four tabs (`Jobs`, `Add jobs`, `Resume`, `Settings`). A short get-started checklist shows until you've added an AI key, a resume and some jobs, then disappears.
 - **Direct Public ATS APIs (No Fragile Browser Scraping):** Fetches openings directly from **Greenhouse**, **Lever**, **Ashby**, **Workday CXS**, and **BambooHR**, plus optional **JobSpy** (Naukri/Indeed), **Adzuna India**, direct URLs, and pasted JDs.
 - **Two-Stage Scoring (Token-Saving):**
   1. **Stage 1 (Zero-LLM):** Deterministic Python keyword & phrase ATS pre-scorer (0–100) filters poor fits at zero API cost.
@@ -19,7 +19,7 @@ A lightweight, macOS-native AI job-operations app combining **direct ATS discove
 ## Quick Start (macOS / Linux)
 
 ```bash
-git clone https://github.com/<your-username>/jobagent-pro.git
+git clone https://github.com/itejasvsingh/jobagent-pro.git
 cd jobagent-pro
 ./start_mac.command
 ```
@@ -38,17 +38,17 @@ python agent.py ui --open
 
 ## 3-Minute Setup Inside the UI
 
-1. **Tab 2 (`Setup & Groq`):** Paste your `GROQ_API_KEY` (saved locally to `.env`) and click **Test LLM Connection** — or switch to Gemini / Ollama / OpenRouter / OpenAI with 1 click.
-2. **Tab 3 (`Master Resume & PDF Audit`):** Enter your 1-page corporate resume once (saved to gitignored `master_resume.yaml`) and audit your existing PDF via `pdfminer`.
-3. **Tab 4 (`Sources & Run`):** Add Greenhouse, Lever, Ashby, Workday, or BambooHR company boards (or paste a JD directly) and click **Run Full Pipeline**.
-4. **Tab 1 (`Pipeline Board`):** Drag cards across `Shortlisted → Tailored → Applied → Interview → Offer`, tailor 1-page resumes with before/after diffs, and download PDFs.
+1. **Settings:** pick a provider (Gemini and Groq have free tiers), paste your API key and click **Save & test**.
+2. **Resume:** enter your 1-page resume once (saved to gitignored `master_resume.yaml`). Optionally check an existing PDF at the bottom.
+3. **Add jobs:** paste a job description, or add Greenhouse, Lever, Ashby, Workday or BambooHR company boards.
+4. **Jobs:** click **Find & score jobs** at the top. Drag cards across `Shortlisted → Tailored → Applied → Interview → Offer`, tailor resumes with before/after diffs, and download PDFs.
 
 ---
 
 ## CLI Commands
 
 ```bash
-python agent.py ui --open               # launch 4-tab local web app
+python agent.py ui --open               # launch the local web app
 python agent.py doctor                  # verify packages, API key, resume & PDF engine
 python agent.py run                     # find -> ATS pre-score -> LLM score -> report
 python agent.py score --ats-only        # free 0-token ATS pre-scoring pass
@@ -65,7 +65,7 @@ python -m unittest discover -s tests -v # run offline test suite
 pip install -r requirements-apply.txt
 python -m playwright install chromium
 ```
-Enable Phase-2 in **Tab 2 (`Setup & Groq`)**, then run `python agent.py apply` (dry-run screenshots) or `python agent.py apply --submit` (strictly for `apply: auto` ATS boards; `apply: manual` job boards always remain dry-run).
+Enable it in **Settings → Advanced**, then run `python agent.py apply` (dry-run screenshots) or `python agent.py apply --submit` (strictly for `apply: auto` ATS boards; `apply: manual` job boards always remain dry-run).
 
 ## License
 

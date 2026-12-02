@@ -268,8 +268,29 @@ class TestJobAgentV5(unittest.TestCase):
 
     def test_v6_ui_template_integrity(self):
         from modules.web import UI_HTML
-        for token in ("Setup &amp; Groq", "Master Resume &amp; PDF Audit", "Sources &amp; Run", "Pipeline Board", "/api/llm/test", "/api/master-resume", "/api/pipeline/status"):
+        for token in ("Add jobs", "Resume", "Settings", "Find &amp; score jobs", "Save &amp; test", "/api/llm/test", "/api/master-resume", "/api/pipeline/status"):
             self.assertIn(token, UI_HTML)
+
+
+    def test_v6_http_endpoints_accept_json_bodies(self):
+        """Regression: request models defined inside create_app() made every POST body a 422."""
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.skipTest("fastapi test client (httpx) not installed")
+        import shutil
+        from modules.config import ensure_local_files
+        from modules.web import create_app
+        repo = pathlib.Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for name in ("config.example.yaml", "master_resume.example.yaml", "resume.example.txt"):
+                shutil.copy(repo / name, root / name)
+            ensure_local_files(root)
+            client = TestClient(create_app(root))
+            cfg = client.get("/api/settings").json()["config"]
+            self.assertEqual(client.post("/api/settings", json={"config": cfg, "env_updates": {}}).status_code, 200)
+            self.assertNotEqual(client.post("/api/jobs/manual", json={"title": "A", "jd": "x"}).status_code, 422)
 
 
     def test_v6_template_autobootstrap(self):

@@ -15,6 +15,11 @@ import threading
 import time
 from typing import Any
 
+try:
+    from pydantic import BaseModel
+except ImportError:  # UI extras not installed; the CLI still works without them
+    BaseModel = object  # type: ignore[assignment,misc]
+
 from .ats import audit_pdf_resume
 from .config import (
     ROOT,
@@ -43,7 +48,7 @@ UI_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>JobAgent Pro v6 — Control Center</title>
+<title>JobAgent Pro</title>
 <style>
   :root {
     --bg: #0b1120; --surface: #111827; --card: #1e293b; --card-hover: #25344b;
@@ -134,7 +139,7 @@ UI_HTML = r"""<!DOCTYPE html>
   .subtabs button { border: none; background: transparent; color: var(--muted); padding: 6px 12px; border-radius: 6px; }
   .subtabs button.active { background: var(--card); color: var(--text); }
 
-  .board { display: grid; grid-template-columns: repeat(5, minmax(240px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 14px; align-items: start; }
+  .board { display: grid; grid-template-columns: repeat(6, minmax(180px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 14px; align-items: start; }
   .col { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px; min-height: 440px; display: flex; flex-direction: column; gap: 8px; }
   .col.drag-over { border-color: var(--accent); background: rgba(56,189,248,0.06); }
   .col-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 4px 8px; border-bottom: 1px solid var(--border); font-weight: 700; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
@@ -192,164 +197,149 @@ UI_HTML = r"""<!DOCTYPE html>
     background: #0f172a; border: 1px solid var(--accent); color: var(--text);
     padding: 10px 14px; border-radius: 8px; font-size: 13px; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
   }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+  .narrow { max-width: 860px; margin: 0 auto; }
+  details.more { margin-top: 12px; }
+  details.more > summary { cursor: pointer; color: var(--muted); font-weight: 600; padding: 6px 0; }
+  details.more[open] > summary { color: var(--text); margin-bottom: 8px; }
+  .run-strip { background: var(--accent-dim); border: 1px solid var(--accent); padding: 8px 12px; border-radius: 8px; margin-bottom: 10px; }
+  .empty-state { text-align: center; padding: 48px 20px; color: var(--muted); border: 1px dashed var(--border); border-radius: 12px; }
+  .empty-state h2 { color: var(--text); margin: 0 0 6px; }
+  .empty-state button { margin-top: 14px; }
 </style>
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
-    <h1>JobAgent Pro v6</h1>
+    <h1>JobAgent Pro</h1>
     <span class="pill" id="activeModelPill">Loading...</span>
-    <span id="tokenInfo" style="color:var(--muted);font-size:12px;"></span>
+    <span id="tokenInfo" style="display:none;"></span>
   </div>
 
   <nav class="nav-tabs">
-    <button id="nav-board" class="active" onclick="switchTab('board')">1. Pipeline Board</button>
-    <button id="nav-setup" onclick="switchTab('setup')">2. Setup &amp; Groq</button>
-    <button id="nav-resume" onclick="switchTab('resume')">3. Master Resume &amp; PDF Audit</button>
-    <button id="nav-sources" onclick="switchTab('sources')">4. Sources &amp; Run</button>
+    <button id="nav-board" class="active" onclick="switchTab('board')">Jobs</button>
+    <button id="nav-sources" onclick="switchTab('sources')">Add jobs</button>
+    <button id="nav-resume" onclick="switchTab('resume')">Resume</button>
+    <button id="nav-setup" onclick="switchTab('setup')">Settings</button>
   </nav>
 
-  <div style="display:flex;gap:8px;align-items:center;">
-    <button class="subtle" onclick="triggerPipeline(true)" title="Zero-LLM ATS pass (0 tokens)">ATS Scan (Free)</button>
-    <button class="primary" id="topRunBtn" onclick="triggerPipeline(false)">Run Pipeline</button>
-  </div>
+  <button class="primary" id="topRunBtn" onclick="triggerPipeline(false)">Find &amp; score jobs</button>
 </header>
 
 <main class="container">
   <!-- Setup Readiness Checklist Bar -->
   <section id="readinessBanner" class="banner" style="display:none;"></section>
 
-  <!-- ==================== TAB 1: KANBAN PIPELINE BOARD ==================== -->
+  <!-- ==================== JOBS ==================== -->
   <section id="tab-board" class="tab-panel active">
+    <div id="runStrip" class="run-strip" style="display:none;"></div>
     <section class="kpis" id="kpis"></section>
     <section class="toolbar">
       <div class="subtabs">
-        <button id="viewKanbanBtn" class="active" onclick="setBoardView('kanban')">Kanban Board</button>
-        <button id="viewTableBtn" onclick="setBoardView('table')">All Jobs / Triage</button>
+        <button id="viewKanbanBtn" class="active" onclick="setBoardView('kanban')">Board</button>
+        <button id="viewTableBtn" onclick="setBoardView('table')">List</button>
       </div>
-      <input id="q" type="search" placeholder="Search title, company, location, ATS keywords, reason..." oninput="renderBoard()" />
+      <input id="q" type="search" placeholder="Search jobs..." oninput="renderBoard()" />
       <select id="minScore" onchange="renderBoard()">
-        <option value="0">All LLM scores</option>
+        <option value="0">All scores</option>
+        <option value="3">3+ / 5</option>
         <option value="4">4+ / 5</option>
         <option value="5">5 / 5 only</option>
-        <option value="3">3+ / 5</option>
       </select>
-      <select id="minAts" onchange="renderBoard()">
-        <option value="0">Any ATS %</option>
-        <option value="30">ATS &ge; 30%</option>
-        <option value="50">ATS &ge; 50%</option>
-        <option value="70">ATS &ge; 70%</option>
-      </select>
-      <button onclick="switchTab('sources')">+ Paste JD / Add Source</button>
+      <button onclick="switchTab('sources')">+ Add jobs</button>
     </section>
+    <section id="emptyState" class="empty-state" style="display:none;"></section>
     <section id="kanbanView" class="board"></section>
     <section id="tableView" style="display:none;"></section>
   </section>
 
-  <!-- ==================== TAB 2: SETUP & GROQ SETTINGS ==================== -->
-  <section id="tab-setup" class="tab-panel">
-    <div class="grid-2">
+  <!-- ==================== ADD JOBS ==================== -->
+  <section id="tab-sources" class="tab-panel">
+    <div class="stack narrow">
       <div class="panel">
-        <h2>LLM Provider &amp; API Key <span class="badge b-ats" id="keyBadge">Checking...</span></h2>
-        <p class="help">Pick a preset below, paste your API key once (saved locally to <code>.env</code>), and click Test Connection. Zero YAML editing needed.</p>
-        <div class="preset-row">
-          <button class="preset-btn" onclick="applyPreset('groq')">Groq (Fast &amp; Default)</button>
-          <button class="preset-btn" onclick="applyPreset('gemini')">Gemini API</button>
-          <button class="preset-btn" onclick="applyPreset('ollama')">Ollama (Local &amp; Free)</button>
-          <button class="preset-btn" onclick="applyPreset('openrouter')">OpenRouter</button>
-          <button class="preset-btn" onclick="applyPreset('openai')">OpenAI</button>
-        </div>
+        <h2>Paste a job description</h2>
+        <p class="help">Found a role on LinkedIn or Naukri? Paste it here to score it. Nothing is scraped.</p>
         <div class="form-grid">
-          <div class="field"><label>OpenAI-Compatible Base URL</label><input id="cfgBaseUrl" /></div>
-          <div class="field"><label>API Key Env Var Name</label><input id="cfgKeyEnv" /></div>
-          <div class="field"><label>Scoring Model (fast/high-quota)</label><input id="cfgModel" /></div>
-          <div class="field"><label>Tailoring Model (higher quality)</label><input id="cfgTailorModel" /></div>
-          <div class="field"><label>Rate-Limit Cooldown (seconds, 0-60)</label><input id="cfgCooldown" type="number" min="0" max="60" step="0.5" /></div>
-          <div class="field"><label>Paste New API Key (saved to .env)</label><input id="cfgApiKeyInput" type="password" placeholder="Leave blank to keep existing key" /></div>
+          <div class="field"><label>Job title</label><input id="mTitle" placeholder="e.g. Strategy Analyst" /></div>
+          <div class="field"><label>Company</label><input id="mCompany" placeholder="e.g. Accenture Strategy" /></div>
+          <div class="field"><label>Location</label><input id="mLocation" placeholder="e.g. Bengaluru / Gurugram" /></div>
+          <div class="field"><label>Job link (optional)</label><input id="mUrl" placeholder="https://..." /></div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
-          <button class="primary" onclick="saveSetupSettings()">Save LLM &amp; Settings</button>
-          <button class="green" id="testLlmBtn" onclick="testLlmConnection()">Test LLM Connection</button>
+        <div class="field"><label>Job description</label><textarea id="mJd" rows="6" placeholder="Paste the full job description here..."></textarea></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="primary" onclick="submitManualJob(true)">Save &amp; score</button>
+          <button class="subtle" onclick="submitManualJob(false)">Save only (free keyword score)</button>
         </div>
-        <div id="llmTestResult" style="margin-top:8px;font-size:12.5px;"></div>
       </div>
 
       <div class="panel">
-        <h2>Scoring, Zero-LLM ATS Gate &amp; Export</h2>
-        <p class="help">The Stage-1 deterministic ATS pre-scorer runs in plain Python and blocks poor-fit roles before spending any Groq/LLM tokens.</p>
+        <h2>Search company career pages</h2>
+        <p class="help">Add a company's public job board and it is checked every time you click Find &amp; score jobs.</p>
         <div class="form-grid">
-          <div class="field"><label>Stage-1 ATS Pre-Scorer</label>
-            <select id="cfgAtsEnabled"><option value="true">Enabled (saves tokens)</option><option value="false">Disabled</option></select>
+          <div class="field"><label>Board type</label>
+            <select id="srcType" onchange="updateSrcHint()">
+              <option value="greenhouse">Greenhouse</option>
+              <option value="lever">Lever</option>
+              <option value="ashby">Ashby</option>
+              <option value="workday">Workday</option>
+              <option value="bamboohr">BambooHR</option>
+              <option value="job_url">Single job link</option>
+            </select>
           </div>
-          <div class="field"><label>Min ATS Pre-Score to Call LLM (0-100)</label><input id="cfgMinPreScore" type="number" min="0" max="100" /></div>
-          <div class="field"><label>Shortlist Min LLM Score (1-5)</label><input id="cfgMinScore" type="number" min="1" max="5" /></div>
-          <div class="field"><label>1-Page Resume Template</label>
-            <select id="cfgTemplate"><option value="executive">Executive (Consulting/MBA)</option><option value="modern">Modern (Tech/Product)</option></select>
-          </div>
-          <div class="field"><label>Page Size</label>
-            <select id="cfgPageSize"><option value="A4">A4 (India/Global)</option><option value="Letter">US Letter</option></select>
-          </div>
-          <div class="field"><label>Auto-Export PDF</label>
-            <select id="cfgAutoPdf"><option value="true">Yes (Chrome/WeasyPrint)</option><option value="false">HTML only</option></select>
-          </div>
+          <div class="field"><label id="srcValLabel">Board token / URL</label><input id="srcVal" placeholder="e.g. razorpay or boards.greenhouse.io/razorpay" /></div>
+          <div class="field"><label>Company name</label><input id="srcCompany" placeholder="e.g. Razorpay" /></div>
+          <div class="field" id="srcWdSearchWrap" style="display:none;"><label>Workday search text (optional)</label><input id="srcWdSearch" placeholder="e.g. Strategy" /></div>
         </div>
-        <div class="field"><label>Indian Corporate Scoring Guidance (sent to LLM)</label><textarea id="cfgScoringNotes" rows="3"></textarea></div>
-        <div class="field"><label>Tracked ATS Extra Keywords (comma-separated)</label><input id="cfgExtraKw" /></div>
+        <details class="more"><summary>More options</summary>
+          <div class="field"><label>Application mode</label>
+            <select id="srcApply"><option value="manual">Review only (default)</option><option value="auto">Eligible for auto-apply (experimental)</option></select>
+          </div>
+        </details>
+        <button class="primary" style="margin-top:8px;" onclick="addWatchlistEntry()">+ Add</button>
+
+        <h3>Your sources</h3>
+        <div id="watchlistDisplay"></div>
+
+        <details class="more"><summary>Naukri / Indeed search (optional)</summary>
+          <div class="form-grid">
+            <div class="field"><label>Enabled (needs <code>pip install python-jobspy</code>)</label>
+              <select id="jsEnabled"><option value="false">Off</option><option value="true">On (review only)</option></select>
+            </div>
+            <div class="field"><label>Location</label><input id="jsLocation" /></div>
+            <div class="field"><label>Posted within (hours)</label><input id="jsHours" type="number" /></div>
+          </div>
+          <div class="field"><label>Search terms (comma-separated)</label><input id="jsTerms" /></div>
+          <button onclick="saveJobSpySettings()">Save</button>
+        </details>
       </div>
 
       <div class="panel">
-        <h2>Title &amp; Location Pre-Filters</h2>
-        <p class="help">Applied locally right after fetching company boards so only relevant Indian/remote roles reach scoring.</p>
-        <div class="field"><label>Include Titles (comma-separated, leave blank for all)</label><textarea id="cfgIncTitles" rows="2"></textarea></div>
-        <div class="field"><label>Exclude Titles (comma-separated)</label><textarea id="cfgExcTitles" rows="2"></textarea></div>
-        <div class="field"><label>Allowed Locations (comma-separated)</label><textarea id="cfgLocations" rows="2"></textarea></div>
-        <button class="primary" onclick="saveSetupSettings()">Save All Settings</button>
-      </div>
-
-      <div class="panel">
-        <h2>Candidate Profile &amp; Phase-2 Status</h2>
-        <p class="help">Used for cover letters, outreach DMs, and (later) Phase-2 form autofill. Keep CTC &amp; notice period here—not on your 1-page resume.</p>
-        <div class="form-grid">
-          <div class="field"><label>Full Name</label><input id="profName" /></div>
-          <div class="field"><label>Email</label><input id="profEmail" /></div>
-          <div class="field"><label>Phone</label><input id="profPhone" /></div>
-          <div class="field"><label>Location</label><input id="profLocation" /></div>
-          <div class="field"><label>LinkedIn URL</label><input id="profLinkedin" /></div>
-          <div class="field"><label>Fallback Resume PDF Path</label><input id="profResumePath" /></div>
-          <div class="field"><label>Notice Period</label><input id="profNotice" placeholder="e.g. Immediate / 30 days" /></div>
-          <div class="field"><label>Current CTC</label><input id="profCurCtc" placeholder="e.g. 8 LPA / Student" /></div>
-          <div class="field"><label>Expected CTC</label><input id="profExpCtc" placeholder="e.g. 18-24 LPA" /></div>
-          <div class="field"><label>Work Authorization</label><input id="profAuth" /></div>
+        <h2>Find jobs <span class="badge b-muted" id="pipeBadge">Idle</span></h2>
+        <p class="help">Fetches new openings from your sources and scores them against your resume.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="primary" id="runFullBtn" onclick="triggerPipeline(false)">Find &amp; score jobs</button>
+          <button class="subtle" onclick="triggerPipeline(true)">Quick scan (free, no AI)</button>
         </div>
-        <h3>Phase-2 Browser Apply Automation</h3>
-        <div style="display:flex;justify-content:space-between;align-items:center;background:var(--card);padding:10px 12px;border-radius:8px;border:1px solid var(--border);margin-bottom:10px;">
-          <div>
-            <strong>Playwright Auto-Filler</strong>
-            <div style="font-size:12px;color:var(--muted);" id="phase2Info">Disabled as requested (install requirements-apply.txt when ready later).</div>
-          </div>
-          <select id="cfgApplyEnabled" style="width:auto;">
-            <option value="false">Disabled (Recommended Now)</option>
-            <option value="true">Enabled (Phase 2)</option>
-          </select>
-        </div>
-        <button class="primary" onclick="saveSetupSettings()">Save Profile &amp; Settings</button>
+        <details class="more"><summary>Show run log</summary>
+          <pre class="console" id="pipeConsole">Ready.</pre>
+        </details>
       </div>
     </div>
   </section>
 
   <!-- ==================== TAB 3: MASTER RESUME & PDF AUDIT ==================== -->
   <section id="tab-resume" class="tab-panel">
-    <div class="grid-2" style="grid-template-columns: 1.5fr 1fr;">
+    <div class="stack narrow">
       <div class="panel">
         <h2>
-          <span>Structured 1-Page Master Resume</span>
+          <span>Your resume</span>
           <span style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="subtle" onclick="previewMasterHtml()">Preview 1-Page HTML</button>
-            <button class="subtle" onclick="exportMasterPdf()">Export Master PDF</button>
-            <button class="primary" onclick="saveMasterResumeUI()">Save Master Resume</button>
+            <button class="subtle" onclick="previewMasterHtml()">Preview</button>
+            <button class="subtle" onclick="exportMasterPdf()">Download PDF</button>
+            <button class="primary" onclick="saveMasterResumeUI()">Save resume</button>
           </span>
         </h2>
-        <p class="help">Your single source of truth saved to <code>master_resume.yaml</code>. Employers, titles, and dates are locked immutable during AI tailoring so the LLM can never hallucinate.</p>
+        <p class="help">Fill this in once. When tailoring for a job, the AI can reword bullets and reorder skills, but it can never change your employers, titles, dates or education.</p>
 
         <h3>Basics &amp; Summary</h3>
         <div class="form-grid">
@@ -376,99 +366,109 @@ UI_HTML = r"""<!DOCTYPE html>
         <div id="mrSkillsList"></div>
 
         <div style="margin-top:12px;">
-          <button class="primary" onclick="saveMasterResumeUI()">Save Master Resume</button>
+          <button class="primary" onclick="saveMasterResumeUI()">Save resume</button>
         </div>
       </div>
 
-      <div class="panel">
-        <h2>pdfminer PDF ATS-Parse Auditor</h2>
-        <p class="help">Drop any existing PDF resume right here (or enter a path) to verify how real ATS engines parse it—catches scanned PDFs, garbled glyphs, multi-column issues, and page count.</p>
+      <details class="panel more" id="pdfDetails">
+        <summary>Check an existing PDF resume (optional)</summary>
+        <p class="help">Upload a PDF to see whether job-application systems can read it. It flags scanned pages, garbled text, multi-column layouts and missing sections.</p>
         <div class="field">
-          <label>Option A: Upload Any PDF From Your Mac</label>
+          <label>Upload a PDF</label>
           <input id="pdfFileUpload" type="file" accept="application/pdf" />
         </div>
         <div class="field">
-          <label>Option B: Or Audit a Local PDF Path</label>
+          <label>Or enter a file path</label>
           <input id="pdfPathInput" placeholder="Leave blank for profile.resume_path or drafts/..." />
         </div>
         <div class="field">
-          <label>Optional: Compare Extracted PDF Against Tracked Job ID</label>
+          <label>Compare against a job (optional, job number)</label>
           <input id="pdfJobIdInput" type="number" placeholder="e.g. 1" />
         </div>
-        <button class="primary" onclick="runPdfAudit()">Run pdfminer Audit</button>
+        <button class="primary" onclick="runPdfAudit()">Check PDF</button>
         <div id="pdfAuditOut" style="margin-top:14px;"></div>
-      </div>
+      </details>
     </div>
   </section>
 
-  <!-- ==================== TAB 4: SOURCES, WATCHLIST & LIVE RUN ==================== -->
-  <section id="tab-sources" class="tab-panel">
-    <div class="grid-2">
+  <!-- ==================== SETTINGS ==================== -->
+  <section id="tab-setup" class="tab-panel">
+    <div class="stack narrow">
       <div class="panel">
-        <h2>Company ATS Watchlist (Zero Browser Scraping)</h2>
-        <p class="help">Add direct public ATS boards (Greenhouse, Lever, Ashby, Workday CXS, BambooHR) or single job URLs. Changes save directly to <code>config.yaml</code>.</p>
-        <div class="form-grid">
-          <div class="field"><label>Source Type</label>
-            <select id="srcType" onchange="updateSrcHint()">
-              <option value="greenhouse">Greenhouse (board token)</option>
-              <option value="lever">Lever (company slug)</option>
-              <option value="ashby">Ashby (company slug)</option>
-              <option value="workday">Workday (career portal URL)</option>
-              <option value="bamboohr">BambooHR (subdomain)</option>
-              <option value="job_url">Single Direct Job URL</option>
-            </select>
-          </div>
-          <div class="field"><label id="srcValLabel">Board Token / URL</label><input id="srcVal" placeholder="e.g. razorpay or boards.greenhouse.io/razorpay" /></div>
-          <div class="field"><label>Company Name</label><input id="srcCompany" placeholder="e.g. Razorpay" /></div>
-          <div class="field"><label>Future Phase-2 Apply Policy</label>
-            <select id="srcApply"><option value="auto">auto (direct ATS)</option><option value="manual">manual (review only)</option></select>
-          </div>
-          <div class="field" id="srcWdSearchWrap" style="display:none;"><label>Workday Search Text (optional)</label><input id="srcWdSearch" placeholder="e.g. Strategy" /></div>
+        <h2>AI connection <span class="badge b-ats" id="keyBadge">Checking...</span></h2>
+        <p class="help">Pick a provider, paste your API key, then click Save &amp; test. Gemini and Groq have free tiers. Ollama runs on your Mac and needs no key.</p>
+        <div class="preset-row">
+          <button class="preset-btn" onclick="applyPreset('gemini')">Gemini</button>
+          <button class="preset-btn" onclick="applyPreset('groq')">Groq</button>
+          <button class="preset-btn" onclick="applyPreset('ollama')">Ollama (local)</button>
+          <button class="preset-btn" onclick="applyPreset('openrouter')">OpenRouter</button>
+          <button class="preset-btn" onclick="applyPreset('openai')">OpenAI</button>
         </div>
-        <button class="primary" onclick="addWatchlistEntry()">+ Add Source</button>
-
-        <h3>Active Watchlist &amp; Direct URLs</h3>
-        <div id="watchlistDisplay"></div>
-
-        <h3>Optional Job Boards (JobSpy — Naukri / Indeed)</h3>
-        <div class="form-grid">
-          <div class="field"><label>JobSpy Enabled (requires <code>pip install python-jobspy</code>)</label>
-            <select id="jsEnabled"><option value="false">Disabled</option><option value="true">Enabled (always tagged manual)</option></select>
-          </div>
-          <div class="field"><label>Location</label><input id="jsLocation" /></div>
-          <div class="field"><label>Hours Old</label><input id="jsHours" type="number" /></div>
-        </div>
-        <div class="field"><label>Search Terms (comma-separated)</label><input id="jsTerms" /></div>
-        <button onclick="saveJobSpySettings()">Save JobSpy Settings</button>
-      </div>
-
-      <div>
-        <div class="panel">
-          <h2>Quick-Paste a Job Description</h2>
-          <p class="help">Found a role on LinkedIn or Naukri? Paste its JD here—zero scraping risk, instant ATS score + optional Groq 1-5 evaluation.</p>
+        <div class="field"><label>API key</label><input id="cfgApiKeyInput" type="password" placeholder="Paste key (leave blank to keep the saved one)" /></div>
+        <button class="green" id="testLlmBtn" onclick="testLlmConnection()">Save &amp; test</button>
+        <div id="llmTestResult" style="margin-top:8px;font-size:12.5px;"></div>
+        <details class="more"><summary>Model details</summary>
           <div class="form-grid">
-            <div class="field"><label>Job Title</label><input id="mTitle" placeholder="e.g. Strategy Analyst" /></div>
-            <div class="field"><label>Company</label><input id="mCompany" placeholder="e.g. Accenture Strategy" /></div>
-            <div class="field"><label>Location</label><input id="mLocation" placeholder="e.g. Bengaluru / Gurugram" /></div>
-            <div class="field"><label>Job URL (optional)</label><input id="mUrl" placeholder="https://..." /></div>
+            <div class="field"><label>Base URL</label><input id="cfgBaseUrl" /></div>
+            <div class="field"><label>Key variable name</label><input id="cfgKeyEnv" /></div>
+            <div class="field"><label>Scoring model (fast)</label><input id="cfgModel" /></div>
+            <div class="field"><label>Tailoring model (better quality)</label><input id="cfgTailorModel" /></div>
+            <div class="field"><label>Pause between AI calls (seconds)</label><input id="cfgCooldown" type="number" min="0" max="60" step="0.5" /></div>
           </div>
-          <div class="field"><label>Job Description Text</label><textarea id="mJd" rows="6" placeholder="Paste the full job description here..."></textarea></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button onclick="submitManualJob(false)">Save + Free ATS Score</button>
-            <button class="primary" onclick="submitManualJob(true)">Save + Full LLM Score</button>
-          </div>
-        </div>
-
-        <div class="panel">
-          <h2>Live Pipeline Runner <span class="badge b-muted" id="pipeBadge">Idle</span></h2>
-          <p class="help">Watch discovery, deduplication, Stage-1 ATS pre-scoring, and Stage-2 Groq/LLM scoring run live.</p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="primary" id="runFullBtn" onclick="triggerPipeline(false)">Run Full Pipeline (Find + ATS + LLM)</button>
-            <button onclick="triggerPipeline(true)">Run Free Pass (Find + ATS Only)</button>
-          </div>
-          <pre class="console" id="pipeConsole">Ready. Click a button above to start.</pre>
-        </div>
+        </details>
       </div>
+
+      <div class="panel">
+        <h2>About you</h2>
+        <p class="help">Used in cover letters and messages. Keep notice period and salary here, not on your resume.</p>
+        <div class="form-grid">
+          <div class="field"><label>Full name</label><input id="profName" /></div>
+          <div class="field"><label>Email</label><input id="profEmail" /></div>
+          <div class="field"><label>Phone</label><input id="profPhone" /></div>
+          <div class="field"><label>Location</label><input id="profLocation" /></div>
+          <div class="field"><label>LinkedIn URL</label><input id="profLinkedin" /></div>
+          <div class="field"><label>Notice period</label><input id="profNotice" placeholder="e.g. Immediate / 30 days" /></div>
+          <div class="field"><label>Expected CTC</label><input id="profExpCtc" placeholder="e.g. 18-24 LPA" /></div>
+        </div>
+        <details class="more"><summary>More</summary>
+          <div class="form-grid">
+            <div class="field"><label>Current CTC</label><input id="profCurCtc" placeholder="e.g. 8 LPA / Student" /></div>
+            <div class="field"><label>Work authorization</label><input id="profAuth" /></div>
+            <div class="field"><label>Resume PDF path</label><input id="profResumePath" /></div>
+          </div>
+        </details>
+        <button class="primary" style="margin-top:8px;" onclick="saveSetupSettings()">Save</button>
+      </div>
+
+      <details class="panel more">
+        <summary>Advanced: scoring, filters, resume format</summary>
+        <div class="form-grid">
+          <div class="field"><label>Show jobs scoring at least (1-5)</label><input id="cfgMinScore" type="number" min="1" max="5" /></div>
+          <div class="field"><label>Keyword pre-check (saves AI usage)</label>
+            <select id="cfgAtsEnabled"><option value="true">On</option><option value="false">Off</option></select>
+          </div>
+          <div class="field"><label>Minimum keyword match to use AI (0-100)</label><input id="cfgMinPreScore" type="number" min="0" max="100" /></div>
+          <div class="field"><label>Resume style</label>
+            <select id="cfgTemplate"><option value="executive">Executive (consulting / MBA)</option><option value="modern">Modern (tech / product)</option></select>
+          </div>
+          <div class="field"><label>Page size</label>
+            <select id="cfgPageSize"><option value="A4">A4</option><option value="Letter">US Letter</option></select>
+          </div>
+          <div class="field"><label>Create PDF automatically</label>
+            <select id="cfgAutoPdf"><option value="true">Yes</option><option value="false">HTML only</option></select>
+          </div>
+        </div>
+        <div class="field"><label>Scoring guidance (sent to the AI)</label><textarea id="cfgScoringNotes" rows="3"></textarea></div>
+        <div class="field"><label>Extra keywords to track (comma-separated)</label><input id="cfgExtraKw" /></div>
+        <div class="field"><label>Only include titles containing (comma-separated, blank for all)</label><textarea id="cfgIncTitles" rows="2"></textarea></div>
+        <div class="field"><label>Skip titles containing (comma-separated)</label><textarea id="cfgExcTitles" rows="2"></textarea></div>
+        <div class="field"><label>Locations to keep (comma-separated)</label><textarea id="cfgLocations" rows="2"></textarea></div>
+        <div class="field"><label>Browser auto-apply (experimental; keep off unless you know you need it)</label>
+          <select id="cfgApplyEnabled"><option value="false">Off (recommended)</option><option value="true">On</option></select>
+          <div style="font-size:12px;color:var(--muted);" id="phase2Info">Needs <code>requirements-apply.txt</code>. Job boards always stay review-only.</div>
+        </div>
+        <button class="primary" onclick="saveSetupSettings()">Save</button>
+      </details>
     </div>
   </section>
 </main>
@@ -482,6 +482,7 @@ UI_HTML = r"""<!DOCTYPE html>
 
 <script>
 const KANBAN_COLS = [
+  ["new", "To review"],
   ["shortlisted", "Shortlisted"],
   ["tailored", "Tailored"],
   ["applied", "Applied"],
@@ -563,12 +564,13 @@ function renderHeaderAndKpis() {
   const u = STATE.usage || {};
   document.getElementById("tokenInfo").textContent =
     `LLM: ${u.calls || 0} calls · ${((u.prompt_tokens||0)+(u.completion_tokens||0)).toLocaleString()} tokens`;
+  const st = STATE.stats || {};
   const kpiItems = [
-    ["total", "Total"], ["shortlisted", "Shortlisted"], ["tailored", "Tailored"],
-    ["applied", "Applied"], ["interview", "Interview"], ["offer", "Offer"], ["new", "Inbox / New"]
+    [st.new || 0, "To review"], [st.shortlisted || 0, "Shortlisted"],
+    [st.applied || 0, "Applied"], [(st.interview || 0) + (st.offer || 0), "Interviews & offers"]
   ];
-  document.getElementById("kpis").innerHTML = kpiItems.map(([k, l]) =>
-    `<div class="kpi"><div class="num">${STATE.stats[k] || 0}</div><div class="lbl">${l}</div></div>`
+  document.getElementById("kpis").innerHTML = kpiItems.map(([n, l]) =>
+    `<div class="kpi"><div class="num">${n}</div><div class="lbl">${l}</div></div>`
   ).join("");
 }
 
@@ -578,27 +580,16 @@ function renderReadiness() {
   const llm = (STATE.config && STATE.config.llm) || {};
   document.getElementById("activeModelPill").textContent = `${llm.api_key_env === "GROQ_API_KEY" ? "Groq" : "LLM"}: ${llm.model || "?"}`;
   const banner = document.getElementById("readinessBanner");
-  banner.style.display = "flex";
   const allReady = r.has_api_key && r.has_resume && r.source_count > 0;
-  banner.className = "banner" + (allReady ? " ready" : "");
+  banner.style.display = allReady ? "none" : "flex";
+  banner.className = "banner";
   banner.innerHTML = `
     <div class="steps-row">
-      <strong style="font-size:12.5px;">${allReady ? "All systems ready:" : "Quick Setup Checklist:"}</strong>
-      <span class="step-chip ${r.has_api_key ? 'done' : 'todo'}" onclick="switchTab('setup')">
-        ${r.has_api_key ? "&#10003;" : "1."} API Key (${esc(r.api_key_env)})
-      </span>
-      <span class="step-chip ${r.has_resume ? 'done' : 'todo'}" onclick="switchTab('resume')">
-        ${r.has_resume ? "&#10003;" : "2."} Master Resume
-      </span>
-      <span class="step-chip ${r.source_count > 0 ? 'done' : 'todo'}" onclick="switchTab('sources')">
-        ${r.source_count > 0 ? "&#10003;" : "3."} Sources (${r.source_count})
-      </span>
-      <span class="step-chip done" onclick="switchTab('setup')">
-        PDF Engine: ${esc(r.pdf_engine)}
-      </span>
-    </div>
-    <div style="font-size:12px;color:var(--muted);">Phase-2 Auto-Apply: <strong>${r.apply_enabled ? "ON" : "OFF (Safe)"}</strong></div>
-  `;
+      <strong style="font-size:12.5px;">Get started:</strong>
+      <span class="step-chip ${r.has_api_key ? 'done' : 'todo'}" onclick="switchTab('setup')">${r.has_api_key ? "&#10003;" : "1."} Add AI key</span>
+      <span class="step-chip ${r.has_resume ? 'done' : 'todo'}" onclick="switchTab('resume')">${r.has_resume ? "&#10003;" : "2."} Add resume</span>
+      <span class="step-chip ${r.source_count > 0 ? 'done' : 'todo'}" onclick="switchTab('sources')">${r.source_count > 0 ? "&#10003;" : "3."} Add jobs to search</span>
+    </div>`;
 }
 
 // ==================== TAB 2: SETUP ====================
@@ -610,7 +601,7 @@ function applyPreset(name) {
   document.getElementById("cfgModel").value = p.model;
   document.getElementById("cfgTailorModel").value = p.tailor_model;
   document.getElementById("cfgCooldown").value = p.cooldown_seconds;
-  toast(`Applied ${name.toUpperCase()} preset — paste your API key and click Save.`);
+  toast(`${name[0].toUpperCase() + name.slice(1)} selected. Paste your API key and click Save & test.`);
 }
 
 function populateSetupForm() {
@@ -718,7 +709,7 @@ async function saveSetupSettings() {
 async function testLlmConnection() {
   const btn = document.getElementById("testLlmBtn");
   const out = document.getElementById("llmTestResult");
-  btn.disabled = true; btn.textContent = "Testing...";
+  btn.disabled = true; btn.textContent = "Saving & testing...";
   out.innerHTML = '<span style="color:var(--muted);">Sending test ping...</span>';
   try {
     await saveSetupSettings();
@@ -727,7 +718,7 @@ async function testLlmConnection() {
   } catch (e) {
     out.innerHTML = `<div class="diff-old"><strong>Connection failed:</strong> ${esc(e.message)}</div>`;
   } finally {
-    btn.disabled = false; btn.textContent = "Test LLM Connection";
+    btn.disabled = false; btn.textContent = "Save & test";
   }
 }
 
@@ -962,7 +953,7 @@ function populateSourcesForm() {
         <div style="font-size:11.5px;color:var(--muted);word-break:break-all;">${esc(r.val)}</div>
       </div>
       <button class="danger" style="padding:3px 8px;" onclick="removeWatchlistEntry('${r.kind}', ${r.idx})">Remove</button>
-    </div>`).join("") : '<div class="help">No watchlist boards yet. Add one above or paste a JD on the right.</div>';
+    </div>`).join("") : '<div class="help">No sources yet. Add one above, or paste a job description at the top.</div>';
 
   const js = c.jobspy || {};
   document.getElementById("jsEnabled").value = String(Boolean(js.enabled));
@@ -1042,8 +1033,7 @@ async function submitManualJob(runLlm) {
 async function triggerPipeline(atsOnly) {
   try {
     await api("/api/pipeline/run", { method: "POST", body: JSON.stringify({ ats_only: Boolean(atsOnly) }) });
-    toast(atsOnly ? "Started Free ATS-only run..." : "Started Full Pipeline (Find + ATS + LLM)...");
-    switchTab("sources");
+    toast(atsOnly ? "Quick scan started..." : "Finding and scoring jobs...");
     pollPipeline();
   } catch (e) { toast("Pipeline error: " + e.message); }
 }
@@ -1056,7 +1046,14 @@ async function pollPipeline() {
     badge.textContent = st.running ? "Running..." : (st.last_error ? "Error" : "Idle");
     badge.className = "badge " + (st.running ? "b-warn" : (st.last_error ? "s1" : "b-ok"));
     document.getElementById("topRunBtn").disabled = st.running;
+    document.getElementById("topRunBtn").textContent = st.running ? "Working..." : "Find & score jobs";
     document.getElementById("runFullBtn").disabled = st.running;
+    const strip = document.getElementById("runStrip");
+    const lastLog = ((st.logs || []).slice(-1)[0] || "").trim();
+    if (st.running) { strip.style.display = "block"; strip.textContent = "Working... " + lastLog; }
+    else if (st.last_error) { strip.style.display = "block"; strip.textContent = "Last run failed: " + st.last_error; }
+    else { strip.style.display = "none"; if (STATE.wasRunning) toast("Finished. Jobs updated."); }
+    STATE.wasRunning = st.running;
     document.getElementById("pipeConsole").textContent = (st.logs || []).join("\n") || "Ready.";
     if (st.running) {
       STATE.pollTimer = setTimeout(pollPipeline, 1200);
@@ -1070,7 +1067,7 @@ async function pollPipeline() {
 function getFilteredJobs() {
   const q = document.getElementById("q").value.trim().toLowerCase();
   const minS = Number(document.getElementById("minScore").value);
-  const minA = Number(document.getElementById("minAts").value);
+  const minA = 0;
   return STATE.jobs.filter(j => {
     if (minS > 0 && (j.score || 0) < minS) return false;
     if (minA > 0 && (j.ats_score || 0) < minA) return false;
@@ -1083,6 +1080,21 @@ function getFilteredJobs() {
 }
 
 function renderBoard() {
+  const none = STATE.jobs.length === 0;
+  const empty = document.getElementById("emptyState");
+  document.getElementById("kanbanView").style.display = none || STATE.boardView !== "kanban" ? "none" : "grid";
+  document.getElementById("tableView").style.display = none || STATE.boardView !== "table" ? "none" : "block";
+  empty.style.display = none ? "block" : "none";
+  if (none) {
+    const r = STATE.readiness || {};
+    let msg, tab, label;
+    if (!r.has_api_key) { msg = "First, add your AI key so jobs can be scored."; tab = "setup"; label = "Open Settings"; }
+    else if (!r.has_resume) { msg = "Next, add your resume so jobs can be matched to you."; tab = "resume"; label = "Add resume"; }
+    else if (!r.source_count) { msg = "Now add company career pages to search, or paste a job description."; tab = "sources"; label = "Add jobs"; }
+    else { msg = "You're set. Click Find & score jobs at the top to fetch openings."; tab = ""; label = ""; }
+    empty.innerHTML = `<h2>No jobs yet</h2><div>${msg}</div>` + (tab ? `<button class="primary" onclick="switchTab('${tab}')">${label}</button>` : "");
+    return;
+  }
   const jobs = getFilteredJobs();
   if (STATE.boardView === "kanban") {
     document.getElementById("kanbanView").innerHTML = KANBAN_COLS.map(([status, label]) => {
@@ -1099,13 +1111,12 @@ function renderBoard() {
                 <span class="badge ${j.score ? 's'+j.score : 'b-muted'}">${j.score != null ? j.score+'/5' : 'Unscored'}</span>
                 ${j.ats_score != null ? `<span class="badge b-ats">ATS ${j.ats_score}%</span>` : ""}
               </div>
-              <span class="badge b-muted">${esc(j.source)}</span>
             </div>
             <div class="card-title">${esc(j.title || "(Untitled)")}</div>
             <div class="card-co">${esc(j.company || "Unknown")} ${j.location ? "· " + esc(j.location) : ""}</div>
             ${j.reason ? `<div class="card-reason">${esc(j.reason)}</div>` : ""}
             <div class="card-foot">
-              <span>#${j.id} · ${esc(j.apply_mode)}</span>
+              <span>${esc(j.source)}</span>
               <span>${j.tailored_pdf_path ? "PDF ready" : (j.tailored_html_path ? "HTML ready" : (j.draft_path ? "Draft" : ""))}</span>
             </div>
           </div>`).join("")}
@@ -1121,10 +1132,10 @@ function renderBoard() {
         <td><strong>${esc(j.title)}</strong> @ ${esc(j.company)}<div style="color:var(--muted);font-size:12px;">${esc(j.location)}</div>
             <div style="font-size:12px;color:#cbd5e1;">${esc(j.reason)}</div></td>
         <td><span class="badge b-muted" style="text-transform:capitalize;">${esc(j.status)}</span></td>
-        <td><div style="color:var(--muted);font-size:12px;">${esc(j.source)} (${esc(j.apply_mode)})</div>
+        <td><div style="color:var(--muted);font-size:12px;">${esc(j.source)}</div>
             ${j.tailored_html_path ? `<span class="badge b-ok">1-Page HTML</span>` : ""}
             ${j.tailored_pdf_path ? `<span class="badge b-ok">PDF</span>` : ""}</td>
-      </tr>`).join("") || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:30px;">No jobs yet. Go to Sources &amp; Run to fetch or paste a JD.</td></tr>'}</tbody></table>`;
+      </tr>`).join("") || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:30px;">No jobs match. Try clearing the search or score filter.</td></tr>'}</tbody></table>`;
   }
 }
 
@@ -1231,7 +1242,7 @@ async function openDrawer(id, silent = false) {
       </div>
 
       <div class="section">
-        <h3>Deterministic ATS Keywords (Zero-LLM)</h3>
+        <h3>Keyword match</h3>
         <div class="chips">${atsHits || '<span style="color:var(--muted);">None computed</span>'}</div>
         ${atsMiss ? `<div style="margin-top:8px;font-size:11.5px;color:var(--muted);">Missing JD keywords:</div><div class="chips" style="margin-top:4px;">${atsMiss}</div>` : ""}
       </div>
@@ -1250,7 +1261,7 @@ async function openDrawer(id, silent = false) {
 
 function closeDrawer() { STATE.activeJobId = null; document.getElementById("drawerOverlay").classList.remove("open"); }
 function copyText(elId) { navigator.clipboard.writeText(document.getElementById(elId).textContent); toast("Copied!"); }
-function auditTailoredPdf(relPath, jid) { closeDrawer(); switchTab("resume"); document.getElementById("pdfPathInput").value = relPath; document.getElementById("pdfJobIdInput").value = String(jid); runPdfAudit(relPath, jid); }
+function auditTailoredPdf(relPath, jid) { closeDrawer(); switchTab("resume"); document.getElementById("pdfDetails").open = true; document.getElementById("pdfPathInput").value = relPath; document.getElementById("pdfJobIdInput").value = String(jid); runPdfAudit(relPath, jid); }
 
 async function updateStatusFromDrawer(id) {
   const status = document.getElementById("dStatus").value;
@@ -1287,6 +1298,44 @@ bootstrap();
 </body>
 </html>
 """
+
+
+# Request models live at module level: FastAPI cannot resolve string annotations of classes
+# defined inside create_app() and would treat every request body as a query parameter.
+class SettingsIn(BaseModel):
+    config: dict[str, Any]
+    env_updates: dict[str, str] = {}
+
+class MasterResumeIn(BaseModel):
+    master: dict[str, Any]
+
+class StatusUpdate(BaseModel):
+    status: str
+    note: str | None = None
+    replace_notes: bool = False
+
+class ManualJobIn(BaseModel):
+    title: str = ""
+    company: str = ""
+    location: str = ""
+    url: str = ""
+    jd: str = ""
+    apply_mode: str = "manual"
+    run_llm: bool = False
+
+class ResumeEditIn(BaseModel):
+    summary: str = ""
+    experience_edits: list[dict[str, Any]] = []
+    project_edits: list[dict[str, Any]] = []
+
+class PdfAuditIn(BaseModel):
+    pdf_path: str | None = None
+    pdf_base64: str | None = None
+    filename: str | None = None
+    job_id: int | None = None
+
+class PipelineRunIn(BaseModel):
+    ats_only: bool = False
 
 
 def _hydrate_job(row: dict[str, Any]) -> dict[str, Any]:
@@ -1335,7 +1384,6 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
     """Build and return the local FastAPI Control Center application."""
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
-    from pydantic import BaseModel
 
     app = FastAPI(title="JobAgent Pro v6 — Control Center")
     db = JobDB(root / "jobs.db")
@@ -1346,41 +1394,6 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
         stamp = datetime.datetime.now().strftime("%H:%M:%S")
         pipe_state["logs"].append(f"[{stamp}] {msg}")
         pipe_state["logs"] = pipe_state["logs"][-80:]
-
-    class SettingsIn(BaseModel):
-        config: dict[str, Any]
-        env_updates: dict[str, str] = {}
-
-    class MasterResumeIn(BaseModel):
-        master: dict[str, Any]
-
-    class StatusUpdate(BaseModel):
-        status: str
-        note: str | None = None
-        replace_notes: bool = False
-
-    class ManualJobIn(BaseModel):
-        title: str = ""
-        company: str = ""
-        location: str = ""
-        url: str = ""
-        jd: str = ""
-        apply_mode: str = "manual"
-        run_llm: bool = False
-
-    class ResumeEditIn(BaseModel):
-        summary: str = ""
-        experience_edits: list[dict[str, Any]] = []
-        project_edits: list[dict[str, Any]] = []
-
-    class PdfAuditIn(BaseModel):
-        pdf_path: str | None = None
-        pdf_base64: str | None = None
-        filename: str | None = None
-        job_id: int | None = None
-
-    class PipelineRunIn(BaseModel):
-        ats_only: bool = False
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:

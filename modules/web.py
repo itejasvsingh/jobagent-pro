@@ -294,6 +294,17 @@ UI_HTML = r"""<!DOCTYPE html>
         <button class="primary" onclick="saveJobSpySettings()">Save</button>
       </div>
       <div class="panel">
+        <h2>Adzuna job search (free, official)</h2>
+        <p class="help">A safer second source that does not get blocked. Get a free App ID and App Key at developer.adzuna.com (about 1,000 searches a month). Uses your roles and cities above.</p>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;"><input type="checkbox" id="azEnabled" style="width:auto;" /> Also search Adzuna when I click Find &amp; score jobs</label>
+        <div class="form-grid">
+          <div class="field"><label>App ID</label><input id="azId" autocomplete="off" placeholder="Paste to set or change" /></div>
+          <div class="field"><label>App Key</label><input id="azKey" type="password" autocomplete="off" placeholder="Paste to set or change" /></div>
+        </div>
+        <div id="azStatus" class="help"></div>
+        <button class="primary" onclick="saveAdzunaSettings()">Save</button>
+      </div>
+      <div class="panel">
         <h2>Paste a job description</h2>
         <p class="help">Found a role on LinkedIn or Naukri? Paste it here to score it. Nothing is scraped.</p>
         <div class="form-grid">
@@ -1065,6 +1076,11 @@ function populateSourcesForm() {
   document.getElementById("jsNaukri").checked = sites.includes("naukri");
   document.getElementById("jsIndeed").checked = sites.includes("indeed");
   document.getElementById("jsHours").value = String(js.hours_old ?? 72);
+  const az = c.adzuna || {};
+  document.getElementById("azEnabled").checked = Boolean(az.enabled);
+  const es = STATE.envStatus || {};
+  document.getElementById("azStatus").innerHTML = (es.ADZUNA_APP_ID && es.ADZUNA_APP_KEY)
+    ? '<span style="color:var(--green);">&#10003; Keys saved.</span>' : 'No keys saved yet.';
   const installed = (STATE.readiness || {}).jobspy_installed;
   document.getElementById("jsStatus").innerHTML = installed
     ? '<span style="color:var(--green);">&#10003; Search tool installed.</span>'
@@ -1115,6 +1131,23 @@ async function saveJobSpySettings() {
   if (c.jobspy.enabled && !c.jobspy.sites.length) { toast("Tick at least one site."); return; }
   if (c.jobspy.enabled && !(c.jobspy.search_terms || []).length) { toast("Add your roles above and click Save first."); return; }
   await api("/api/settings", { method: "POST", body: JSON.stringify({ config: c, env_updates: {} }) });
+  toast("Saved.");
+  await loadSettings();
+}
+
+async function saveAdzunaSettings() {
+  const c = JSON.parse(JSON.stringify(STATE.config || {}));
+  const id = document.getElementById("azId").value.trim();
+  const key = document.getElementById("azKey").value.trim();
+  const env_updates = {};
+  if (id) env_updates.ADZUNA_APP_ID = id;
+  if (key) env_updates.ADZUNA_APP_KEY = key;
+  const enabled = document.getElementById("azEnabled").checked;
+  const es = STATE.envStatus || {};
+  if (enabled && !((id || es.ADZUNA_APP_ID) && (key || es.ADZUNA_APP_KEY))) { toast("Paste your App ID and App Key first."); return; }
+  c.adzuna = { ...(c.adzuna || {}), enabled };
+  await api("/api/settings", { method: "POST", body: JSON.stringify({ config: c, env_updates }) });
+  document.getElementById("azId").value = ""; document.getElementById("azKey").value = "";
   toast("Saved.");
   await loadSettings();
 }
@@ -1520,7 +1553,7 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
         cfg = load_config(root / "config.yaml")
-        env_keys = ["GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ADZUNA_APP_ID", "NOTIFY_WEBHOOK_URL"]
+        env_keys = ["GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY", "NOTIFY_WEBHOOK_URL"]
         key_env = (cfg.get("llm") or {}).get("api_key_env")
         if key_env and key_env not in env_keys:
             env_keys.append(key_env)

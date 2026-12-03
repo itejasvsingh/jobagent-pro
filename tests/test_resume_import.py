@@ -168,3 +168,23 @@ class PdfDateLayoutTests(unittest.TestCase):
         text = extract_text("r.pdf", b.getvalue() + b"")
         self.assertLess(text.index("Acme"), text.index("Jun 2025"))
         self.assertLess(text.index("Jun 2025"), text.index("Beta"))
+
+
+class PositionsTests(unittest.TestCase):
+    def test_positions_and_achievements_flow_through_import_tailor_and_render(self):
+        from modules.tailor import apply_structured_edits, render_resume_html
+
+        raw = {
+            "basics": {"name": "Asha Rao"},
+            "positions": [{"title": "Convenor", "org": "Consulting Club", "dates": "2025", "bullets": ["Ran 6 case events"]}],
+            "achievements": ["Won the national case competition", ""],
+        }
+        master = ri.normalize(raw, "Asha Rao " * 40)["master"]
+        self.assertEqual(master["positions"][0]["id"], "por_1")
+        self.assertEqual(master["achievements"], ["Won the national case competition"])
+        out = apply_structured_edits(master, {"position_edits": [{"id": "por_1", "bullets": ["Led 6 case events"]}]})
+        self.assertEqual(out["positions"][0]["bullets"], ["Led 6 case events"])
+        html = render_resume_html(out)
+        self.assertIn("POSITIONS OF RESPONSIBILITY", html)
+        self.assertIn("ACHIEVEMENTS", html)
+        self.assertIn("Led 6 case events", html)

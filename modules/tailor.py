@@ -18,7 +18,7 @@ from .llm import LLMClient
 STRUCTURED_TAILOR_SYSTEM = """You are a rigorous executive career strategist tailoring a candidate's 1-page corporate resume to a target job description.
 
 STRICT ANTI-HALLUCINATION RULES (ZERO EXCEPTIONS):
-1. Use ONLY real facts, employers, projects, skills, certifications, tools, and metrics present in `master_resume` and `profile`.
+1. Use ONLY real facts, employers, projects, positions of responsibility, achievements, skills, certifications, tools, and metrics present in `master_resume` and `profile`.
 2. NEVER invent new companies, titles, dates, degrees, certifications, tools, or fake numbers.
 3. Keep every rewritten bullet concise (1-2 lines, action verb + method/tool + grounded outcome) so the resume stays strictly 1 page.
 4. Mirror relevant JD keywords ONLY where authentically supported by the candidate's existing background.
@@ -31,6 +31,9 @@ Return valid JSON with exact keys:
   ],
   "project_edits": [
     {"id": "proj_1", "bullets": ["tailored bullet 1"]}
+  ],
+  "position_edits": [
+    {"id": "por_1", "bullets": ["tailored bullet 1"]}
   ],
   "skills_reordered": {
     "Category Name": ["Skill A", "Skill B"]
@@ -86,6 +89,16 @@ def apply_structured_edits(master: dict[str, Any], edits: dict[str, Any]) -> dic
         pid = str(pr.get("id") or "")
         if pid in proj_map and proj_map[pid]:
             pr["bullets"] = proj_map[pid]
+
+    por_map = {
+        str(item.get("id")): [str(b).strip() for b in (item.get("bullets") or []) if str(b).strip()]
+        for item in (edits.get("position_edits") or [])
+        if item.get("id")
+    }
+    for po in tailored.get("positions") or []:
+        qid = str(po.get("id") or "")
+        if qid in por_map and por_map[qid]:
+            po["bullets"] = por_map[qid]
 
     if isinstance(edits.get("skills_reordered"), dict) and edits["skills_reordered"]:
         tailored["skills"] = {
@@ -155,6 +168,7 @@ def build_resume_diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str
 
     _diff_list_section("Experience", before.get("experience") or [], after.get("experience") or [], "role", "company")
     _diff_list_section("Projects", before.get("projects") or [], after.get("projects") or [], "title", "org")
+    _diff_list_section("Positions of responsibility", before.get("positions") or [], after.get("positions") or [], "title", "org")
 
     b_skills = before.get("skills") or {}
     a_skills = after.get("skills") or {}
@@ -253,6 +267,22 @@ def render_resume_html(
         )
     if proj_items:
         sections_html.append(f'<section><h2>PROJECTS</h2>{"".join(proj_items)}</section>')
+
+    por_items = []
+    for po in resume_data.get("positions") or []:
+        bullets = "".join(f"<li>{esc(b)}</li>" for b in (po.get("bullets") or []) if str(b).strip())
+        org = f" &mdash; <span class='org-inline'>{esc(po.get('org'))}</span>" if (po.get("org") or "").strip() else ""
+        por_items.append(
+            f'<div class="entry">'
+            f'<div class="row"><strong>{esc(po.get("title"))}</strong>{org}<span class="dates">{esc(po.get("dates"))}</span></div>'
+            f'<ul>{bullets}</ul></div>'
+        )
+    if por_items:
+        sections_html.append(f'<section><h2>POSITIONS OF RESPONSIBILITY</h2>{"".join(por_items)}</section>')
+
+    ach = [str(a).strip() for a in (resume_data.get("achievements") or []) if str(a).strip()]
+    if ach:
+        sections_html.append(f'<section><h2>ACHIEVEMENTS</h2><ul>{"".join(f"<li>{esc(a)}</li>" for a in ach)}</ul></section>')
 
     skills = resume_data.get("skills") or {}
     skill_rows = []

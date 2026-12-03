@@ -180,6 +180,21 @@ def master_resume_to_text(master: dict[str, Any]) -> str:
                 if str(b).strip():
                     lines.append(f"- {str(b).strip()}")
 
+    for key, heading in (("positions", "POSITIONS OF RESPONSIBILITY"),):
+        items = master.get(key) or []
+        if items:
+            lines.extend(["", heading])
+            for it in items:
+                head = " | ".join(p for p in [(it.get("title") or "").strip(), (it.get("org") or "").strip(), (it.get("dates") or "").strip()] if p)
+                if head:
+                    lines.append(head)
+                for b in it.get("bullets") or []:
+                    if str(b).strip():
+                        lines.append(f"- {str(b).strip()}")
+    achs = [str(a).strip() for a in (master.get("achievements") or []) if str(a).strip()]
+    if achs:
+        lines.extend(["", "ACHIEVEMENTS"] + [f"- {a}" for a in achs])
+
     projs = master.get("projects") or []
     if projs:
         lines.extend(["", "PROJECTS"])

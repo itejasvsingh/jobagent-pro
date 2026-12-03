@@ -418,6 +418,13 @@ UI_HTML = r"""<!DOCTYPE html>
         <h3>Projects <button class="subtle" style="float:right;padding:2px 8px;" onclick="addProjRow()">+ Add Project</button></h3>
         <div id="mrProjList"></div>
 
+        <h3>Positions of responsibility <button class="subtle" style="float:right;padding:2px 8px;" onclick="addPorRow()">+ Add Position</button></h3>
+        <p class="help" style="margin-top:0;">Club, committee, council or leadership roles. These are tailored for each job like your projects.</p>
+        <div id="mrPorList"></div>
+
+        <h3>Achievements &amp; awards</h3>
+        <div class="field"><textarea id="mrAchievements" rows="3" placeholder="One per line: awards, ranks, scholarships, certifications"></textarea></div>
+
         <h3>Skills &amp; Certifications <button class="subtle" style="float:right;padding:2px 8px;" onclick="addSkillRow()">+ Add Category</button></h3>
         <div id="mrSkillsList"></div>
 
@@ -845,7 +852,7 @@ async function savePreferences() {
 // ==================== TAB 3: VISUAL MASTER RESUME ====================
 async function loadMasterResumeUI() {
   const data = await api("/api/master-resume");
-  STATE.master = data.master || { basics: {}, summary: "", education: [], experience: [], projects: [], skills: {} };
+  STATE.master = data.master || { basics: {}, summary: "", education: [], experience: [], projects: [], positions: [], achievements: [], skills: {} };
   fillMasterForm();
 }
 
@@ -898,6 +905,18 @@ function renderMasterRepeating() {
       <div class="field" style="margin:0;"><label>Bullets (one per line)</label><textarea class="proj-bullets" rows="2">${esc((p.bullets||[]).join("\n"))}</textarea></div>
     </div>`).join("");
 
+  document.getElementById("mrPorList").innerHTML = (m.positions || []).map((p, i) => `
+    <div class="rep-card" data-por-idx="${i}" data-por-id="${esc(p.id || ('por_'+(i+1)))}">
+      <div class="rep-head"><strong>Position #${i+1}</strong><button class="danger" style="padding:2px 8px;" onclick="removeMasterItem('positions',${i})">Remove</button></div>
+      <div class="form-grid">
+        <div class="field"><label>Position</label><input class="por-title" value="${esc(p.title)}" /></div>
+        <div class="field"><label>Organization / Club</label><input class="por-org" value="${esc(p.org)}" /></div>
+        <div class="field"><label>Dates</label><input class="por-dates" value="${esc(p.dates)}" /></div>
+      </div>
+      <div class="field" style="margin:0;"><label>Bullets (one per line)</label><textarea class="por-bullets" rows="2">${esc((p.bullets||[]).join("\n"))}</textarea></div>
+    </div>`).join("");
+  document.getElementById("mrAchievements").value = (m.achievements || []).join("\n");
+
   const skEntries = Object.entries(m.skills || {});
   document.getElementById("mrSkillsList").innerHTML = skEntries.map(([cat, items], i) => `
     <div class="rep-card" data-skill-idx="${i}">
@@ -934,6 +953,15 @@ function collectMasterFromDom() {
     bullets: el.querySelector(".proj-bullets").value.split("\n").map(x => x.trim()).filter(Boolean)
   })).filter(p => p.title);
 
+  const positions = [...document.querySelectorAll("[data-por-idx]")].map((el, i) => ({
+    id: el.dataset.porId || ("por_" + (i + 1)),
+    title: el.querySelector(".por-title").value.trim(),
+    org: el.querySelector(".por-org").value.trim(),
+    dates: el.querySelector(".por-dates").value.trim(),
+    bullets: el.querySelector(".por-bullets").value.split("\n").map(x => x.trim()).filter(Boolean)
+  })).filter(p => p.title);
+  const achievements = document.getElementById("mrAchievements").value.split("\n").map(x => x.trim()).filter(Boolean);
+
   const skills = {};
   [...document.querySelectorAll("[data-skill-idx]")].forEach(el => {
     const cat = el.querySelector(".sk-cat").value.trim();
@@ -953,13 +981,14 @@ function collectMasterFromDom() {
       portfolio: document.getElementById("mrPortfolio").value.trim(),
     },
     summary: document.getElementById("mrSummary").value.trim(),
-    education, experience, projects, skills
+    education, experience, projects, positions, achievements, skills
   };
 }
 
 function addEduRow() { STATE.master = collectMasterFromDom(); STATE.master.education.push({degree:"",institution:"",dates:"",details:""}); renderMasterRepeating(); }
 function addExpRow() { STATE.master = collectMasterFromDom(); STATE.master.experience.push({id:"exp_"+(STATE.master.experience.length+1),role:"",company:"",location:"",dates:"",bullets:[]}); renderMasterRepeating(); }
 function addProjRow() { STATE.master = collectMasterFromDom(); STATE.master.projects.push({id:"proj_"+(STATE.master.projects.length+1),title:"",org:"",dates:"",bullets:[]}); renderMasterRepeating(); }
+function addPorRow() { STATE.master = collectMasterFromDom(); STATE.master.positions.push({id:"por_"+(STATE.master.positions.length+1),title:"",org:"",dates:"",bullets:[]}); renderMasterRepeating(); }
 function addSkillRow() { STATE.master = collectMasterFromDom(); STATE.master.skills["Category " + (Object.keys(STATE.master.skills).length+1)] = []; renderMasterRepeating(); }
 function removeMasterItem(sec, i) { STATE.master = collectMasterFromDom(); STATE.master[sec].splice(i, 1); renderMasterRepeating(); }
 function removeSkillRow(i) {
@@ -1341,11 +1370,17 @@ async function openDrawer(id, silent = false) {
           <textarea class="edit-box" data-proj-id="${esc(p.id || idx)}">${esc((p.bullets||[]).join("\n"))}</textarea>
         </div>`).join("");
 
+      const porEditors = (r.positions || []).map((p, idx) => `
+        <div style="margin-bottom:10px;">
+          <label style="font-size:12px;color:var(--muted);">Position: ${esc(p.title)} (one bullet per line)</label>
+          <textarea class="edit-box" data-por-id="${esc(p.id || idx)}">${esc((p.bullets||[]).join("\n"))}</textarea>
+        </div>`).join("");
+
       editorHtml = `<div class="section">
         <h3>Inline Resume Editor &amp; Instant Re-render</h3>
         <label style="font-size:12px;color:var(--muted);">Summary</label>
         <textarea class="edit-box" id="editSummary">${esc(r.summary || "")}</textarea>
-        ${expEditors}${projEditors}
+        ${expEditors}${projEditors}${porEditors}
         <button class="primary" onclick="saveResumeEdits(${j.id})">Save Edits &amp; Re-render HTML/PDF</button>
       </div>
       <div class="section">
@@ -1487,10 +1522,11 @@ function renderTailored() {
 
 async function saveResumeEdits(id) {
   const summary = document.getElementById("editSummary").value;
-  const experience_edits = [...document.querySelectorAll("[data-exp-id]")].map(el => ({ id: el.dataset.expId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
-  const project_edits = [...document.querySelectorAll("[data-proj-id]")].map(el => ({ id: el.dataset.projId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
+  const experience_edits = [...document.querySelectorAll("textarea[data-exp-id]")].map(el => ({ id: el.dataset.expId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
+  const project_edits = [...document.querySelectorAll("textarea[data-proj-id]")].map(el => ({ id: el.dataset.projId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
+  const position_edits = [...document.querySelectorAll("textarea[data-por-id]")].map(el => ({ id: el.dataset.porId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
   try {
-    const res = await api(`/api/jobs/${id}/resume-edits`, { method: "POST", body: JSON.stringify({ summary, experience_edits, project_edits }) });
+    const res = await api(`/api/jobs/${id}/resume-edits`, { method: "POST", body: JSON.stringify({ summary, experience_edits, project_edits, position_edits }) });
     toast(`Re-rendered HTML/PDF (${res.change_count} diff changes)`); await loadJobs();
   } catch (e) { toast("Save failed: " + e.message); }
 }
@@ -1531,6 +1567,7 @@ class ResumeEditIn(BaseModel):
     summary: str = ""
     experience_edits: list[dict[str, Any]] = []
     project_edits: list[dict[str, Any]] = []
+    position_edits: list[dict[str, Any]] = []
 
 class PdfAuditIn(BaseModel):
     pdf_path: str | None = None
@@ -1861,6 +1898,12 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
             k = str(p.get("id") or idx)
             if k in proj_map:
                 p["bullets"] = [str(b).strip() for b in proj_map[k] if str(b).strip()]
+
+        por_map = {str(p.get("id")): p.get("bullets") or [] for p in body.position_edits}
+        for idx, p in enumerate(tailored.get("positions") or []):
+            k = str(p.get("id") or idx)
+            if k in por_map:
+                p["bullets"] = [str(b).strip() for b in por_map[k] if str(b).strip()]
 
         res = rerender_tailored_artifacts(row, master, tailored, bundle.get("extras") or {}, cfg, db, root)
         db.export_files(root)

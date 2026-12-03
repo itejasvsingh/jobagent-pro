@@ -22,10 +22,15 @@ Return exactly this JSON shape:
   "education": [{"degree": "", "institution": "", "dates": "", "details": ""}],
   "experience": [{"role": "", "company": "", "location": "", "dates": "", "bullets": [""]}],
   "projects": [{"title": "", "org": "", "dates": "", "bullets": [""]}],
+  "positions": [{"title": "", "org": "", "dates": "", "bullets": [""]}],
+  "achievements": ["one award, rank, scholarship, certification or other achievement per item"],
   "skills": {"Category name": ["skill", "skill"]},
   "suggested_roles": ["up to 5 job titles this candidate could realistically apply for in India, based only on the resume"],
   "level": "one of: fresher (0-1 years), early (1-3), mid (4-8), senior (8+)"
 }
+Do not drop anything. Positions of responsibility (PoR), club, committee, council or society roles, and leadership or
+volunteering roles go in "positions". Awards, ranks, scholarships, certifications, publications and other
+achievements go in "achievements", one per item. Real jobs and internships go in "experience".
 Each "dates" value belongs to the role, school or project it sits next to or directly under in the text. Never move
 a date to a different entry, and never reorder entries. Keep dates exactly as written (e.g. "Jun 2025 - Aug 2025").
 Keep bullets as written (light cleanup only). "headline" is a short line under the name if the resume has one,
@@ -106,6 +111,11 @@ def normalize(raw: dict[str, Any], source_text: str = "") -> dict[str, Any]:
             {"id": f"proj_{i}", **{k: _s(e.get(k)) for k in ("title", "org", "dates")}, "bullets": _strings(e.get("bullets"))}
             for i, e in enumerate(_dicts(raw.get("projects")), 1)
         ],
+        "positions": [
+            {"id": f"por_{i}", **{k: _s(e.get(k)) for k in ("title", "org", "dates")}, "bullets": _strings(e.get("bullets"))}
+            for i, e in enumerate(_dicts(raw.get("positions")), 1)
+        ],
+        "achievements": _strings(raw.get("achievements")),
         "skills": {_s(k): _strings(v) for k, v in skills_raw.items() if _s(k) and _strings(v)},
     }
     level = _s(raw.get("level")).lower()

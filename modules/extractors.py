@@ -7,6 +7,8 @@ Supports:
 """
 from __future__ import annotations
 
+import time
+
 import html
 import os
 import pathlib
@@ -38,6 +40,21 @@ def fetch_url_text(url: str, timeout: int = 20) -> str:
     resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
     resp.raise_for_status()
     return html_to_text(resp.text)
+
+
+RUN_NOTES: list[str] = []
+ON_NOTE = None  # optional callback so the web UI can show progress live
+
+
+def _note(msg: str) -> None:
+    """Print to the terminal and keep for the web UI log."""
+    print(msg, flush=True)
+    RUN_NOTES.append(msg.strip())
+    if ON_NOTE:
+        try:
+            ON_NOTE(msg.strip())
+        except Exception:
+            pass
 
 
 def passes_filters(title: str, location: str, filters: dict[str, Any]) -> bool:
@@ -346,56 +363,78 @@ def extract_bamboohr(entries: list[dict[str, Any]], filters: dict[str, Any]) -> 
 
 
 def extract_jobspy(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[str, Any]]:
+    """Search LinkedIn / Naukri / Indeed through python-jobspy. Results are review-only (never auto-applied)."""
     js_cfg = cfg.get("jobspy") or {}
     if not js_cfg.get("enabled"):
         return []
     try:
         from jobspy import scrape_jobs  # type: ignore
     except ImportError:
-        print("  [jobspy] enabled in config.yaml, but python-jobspy is not installed. Run: pip install python-jobspy")
+        _note("  [jobspy] enabled, but python-jobspy is not installed. Run: pip install python-jobspy")
         return []
 
+    sites = js_cfg.get("sites") or ["linkedin", "naukri"]
+    terms = list(js_cfg.get("search_terms") or [])
+    cities = list(js_cfg.get("locations") or []) or [js_cfg.get("location") or "India"]
+    if "india" not in [c.lower() for c in cities]:
+        cities.append("India")  # one nationwide pass on top of the named cities
     out: list[dict[str, Any]] = []
-    sites = js_cfg.get("sites") or ["naukri", "indeed"]
-    for term in js_cfg.get("search_terms") or []:
-        try:
-            df = scrape_jobs(
+    seen: set[str] = set()
+    first = True
+    for term in terms:
+        for city in cities:
+            if not first:
+                time.sleep(float(js_cfg.get("pause_seconds", 3)))
+            first = False
+            _note(f"  [jobspy] searching '{term}' in {city} ({', '.join(sites)})... this can take up to a minute")
+            kwargs = dict(
                 site_name=sites,
                 search_term=term,
-                location=js_cfg.get("location", "India"),
+                location=city,
                 results_wanted=int(js_cfg.get("results_wanted", 15)),
                 hours_old=int(js_cfg.get("hours_old", 72)),
                 country_indeed=js_cfg.get("country_indeed", "India"),
             )
-        except Exception as e:
-            print(f"  [jobspy] error for '{term}': {e}")
-            continue
+            try:
+                try:
+                    # LinkedIn results carry no description unless asked; scoring needs one.
+                    df = scrape_jobs(linkedin_fetch_description=True, **kwargs)
+                except TypeError:
+                    df = scrape_jobs(**kwargs)
+            except Exception as ex:
+                msg = str(ex)
+                hint = " (the site is rate-limiting; wait a minute and run again)" if "429" in msg else ""
+                _note(f"  [jobspy] '{term}' in {city}: {msg[:160]}{hint}")
+                continue
 
-        matched = 0
-        for row in df.to_dict(orient="records"):
-            title = str(row.get("title") or "")
-            loc = str(row.get("location") or "")
-            if not passes_filters(title, loc, filters):
-                continue
-            url = str(row.get("job_url_direct") or row.get("job_url") or "")
-            if not url or url == "nan":
-                continue
-            jd = str(row.get("description") or "")
-            if jd == "nan":
-                jd = ""
-            out.append(
-                {
-                    "source": f"jobspy:{row.get('site', 'board')}",
-                    "company": str(row.get("company") or ""),
-                    "title": title,
-                    "location": loc,
-                    "url": url,
-                    "jd": jd,
-                    "apply_mode": "manual",
-                }
-            )
-            matched += 1
-        print(f"  [jobspy] '{term}': {matched} matched")
+            matched = 0
+            raw = 0
+            for row in df.to_dict(orient="records"):
+                title = str(row.get("title") or "")
+                loc = str(row.get("location") or "")
+                raw += 1
+                if any(k.lower() in title.lower() for k in (filters.get("exclude_titles") or []) if k):
+                    continue
+                url = str(row.get("job_url_direct") or row.get("job_url") or "")
+                if not url or url == "nan" or url in seen:
+                    continue
+                seen.add(url)
+                jd = str(row.get("description") or "")
+                if jd == "nan":
+                    jd = ""
+                out.append(
+                    {
+                        "source": f"jobspy:{row.get('site', 'board')}",
+                        "company": str(row.get("company") or ""),
+                        "title": title,
+                        "location": loc,
+                        "url": url,
+                        "jd": jd,
+                        "apply_mode": "manual",
+                    }
+                )
+                matched += 1
+            _note(f"  [jobspy] '{term}' in {city}: {raw} found, {matched} new to review")
     return out
 
 
@@ -406,7 +445,7 @@ def extract_adzuna(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
     app_id = os.environ.get("ADZUNA_APP_ID")
     app_key = os.environ.get("ADZUNA_APP_KEY")
     if not app_id or not app_key:
-        print("  [adzuna] enabled, but ADZUNA_APP_ID / ADZUNA_APP_KEY env vars are missing.")
+        _note("  [adzuna] enabled, but ADZUNA_APP_ID / ADZUNA_APP_KEY env vars are missing.")
         return []
 
     country = az_cfg.get("country", "in")
@@ -430,7 +469,7 @@ def extract_adzuna(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
             r.raise_for_status()
             results = r.json().get("results") or []
         except Exception as e:
-            print(f"  [adzuna] error for {q}: {e}")
+            _note(f"  [adzuna] error for {q}: {e}")
             continue
 
         matched = 0
@@ -451,7 +490,7 @@ def extract_adzuna(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
                 }
             )
             matched += 1
-        print(f"  [adzuna] '{q.get('what', '')}': {matched} matched")
+        _note(f"  [adzuna] '{q.get('what', '')}': {matched} matched")
     return out
 
 
@@ -516,4 +555,6 @@ def discover_all(cfg: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any]
     jobs += extract_jobspy(cfg, filters)
     jobs += extract_adzuna(cfg, filters)
     jobs += extract_direct_and_local(cfg, root)
+    if not (cfg.get("jobspy") or {}).get("enabled") and not (cfg.get("adzuna") or {}).get("enabled") and not any(wl.get(k) for k in ("greenhouse", "lever", "ashby", "workday", "bamboohr")):
+        _note("  No job source is switched on. Open the Sources tab, tick 'Search these sites', and click Save.")
     return jobs

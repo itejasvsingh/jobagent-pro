@@ -89,6 +89,7 @@ watchlist:
 jobspy:
   enabled: false
   sites:
+    - linkedin
     - naukri
     - indeed
   search_terms:

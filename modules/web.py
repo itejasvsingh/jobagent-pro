@@ -277,6 +277,22 @@ UI_HTML = r"""<!DOCTYPE html>
         <label style="display:flex;gap:8px;align-items:center;margin:6px 0 10px;"><input type="checkbox" id="prefRemote" style="width:auto;" /> Include remote roles</label>
         <button class="primary" onclick="savePreferences()">Save</button>
       </div>
+
+      <div class="panel">
+        <h2>Search LinkedIn, Naukri &amp; Indeed</h2>
+        <p class="help">Uses your roles and cities above. Results come back as review-only: you open each job and apply yourself. These sites limit automated access, so if a run finds nothing, wait a few minutes and try again.</p>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;"><input type="checkbox" id="jsEnabled" style="width:auto;" /> Search these sites when I click Find &amp; score jobs</label>
+        <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;">
+          <label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="jsLinkedin" style="width:auto;" /> LinkedIn</label>
+          <label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="jsNaukri" style="width:auto;" /> Naukri</label>
+          <label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="jsIndeed" style="width:auto;" /> Indeed</label>
+        </div>
+        <div class="field" style="max-width:260px;"><label>Posted within</label>
+          <select id="jsHours"><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
+        </div>
+        <div id="jsStatus" class="help"></div>
+        <button class="primary" onclick="saveJobSpySettings()">Save</button>
+      </div>
       <div class="panel">
         <h2>Paste a job description</h2>
         <p class="help">Found a role on LinkedIn or Naukri? Paste it here to score it. Nothing is scraped.</p>
@@ -321,17 +337,6 @@ UI_HTML = r"""<!DOCTYPE html>
         <h3>Your sources</h3>
         <div id="watchlistDisplay"></div>
 
-        <details class="more"><summary>Naukri / Indeed search (optional)</summary>
-          <div class="form-grid">
-            <div class="field"><label>Enabled (needs <code>pip install python-jobspy</code>)</label>
-              <select id="jsEnabled"><option value="false">Off</option><option value="true">On (review only)</option></select>
-            </div>
-            <div class="field"><label>Location</label><input id="jsLocation" /></div>
-            <div class="field"><label>Posted within (hours)</label><input id="jsHours" type="number" /></div>
-          </div>
-          <div class="field"><label>Search terms (comma-separated)</label><input id="jsTerms" /></div>
-          <button onclick="saveJobSpySettings()">Save</button>
-        </details>
       </div>
 
       <div class="panel">
@@ -802,7 +807,7 @@ async function savePreferences() {
   c.preferences = { roles, cities, level, remote };
   const where = cities[0] || "India";
   if (roles.length) {
-    c.jobspy = { ...(c.jobspy || {}), search_terms: roles, location: where };
+    c.jobspy = { ...(c.jobspy || {}), search_terms: roles, location: where, locations: cities };
     c.adzuna = { ...(c.adzuna || {}), queries: roles.map(r => ({ what: r, where })) };
     document.getElementById("cfgIncTitles").value = roles.map(r => r.toLowerCase()).join(", ");
   }
@@ -1054,10 +1059,16 @@ function populateSourcesForm() {
     </div>`).join("") : '<div class="help">No sources yet. Add one above, or paste a job description at the top.</div>';
 
   const js = c.jobspy || {};
-  document.getElementById("jsEnabled").value = String(Boolean(js.enabled));
-  document.getElementById("jsLocation").value = js.location || "India";
-  document.getElementById("jsHours").value = js.hours_old ?? 72;
-  document.getElementById("jsTerms").value = (js.search_terms || []).join(", ");
+  const sites = js.sites || ["linkedin", "naukri", "indeed"];
+  document.getElementById("jsEnabled").checked = Boolean(js.enabled);
+  document.getElementById("jsLinkedin").checked = sites.includes("linkedin");
+  document.getElementById("jsNaukri").checked = sites.includes("naukri");
+  document.getElementById("jsIndeed").checked = sites.includes("indeed");
+  document.getElementById("jsHours").value = String(js.hours_old ?? 72);
+  const installed = (STATE.readiness || {}).jobspy_installed;
+  document.getElementById("jsStatus").innerHTML = installed
+    ? '<span style="color:var(--green);">&#10003; Search tool installed.</span>'
+    : 'One-time setup: run <code>pip install python-jobspy</code> in your terminal, then restart the app.';
 }
 
 async function addWatchlistEntry() {
@@ -1097,13 +1108,14 @@ async function saveJobSpySettings() {
   const c = JSON.parse(JSON.stringify(STATE.config || {}));
   c.jobspy = {
     ...(c.jobspy || {}),
-    enabled: document.getElementById("jsEnabled").value === "true",
-    location: document.getElementById("jsLocation").value.trim() || "India",
+    enabled: document.getElementById("jsEnabled").checked,
+    sites: [["jsLinkedin", "linkedin"], ["jsNaukri", "naukri"], ["jsIndeed", "indeed"]].filter(([id]) => document.getElementById(id).checked).map(([, s]) => s),
     hours_old: Number(document.getElementById("jsHours").value || 72),
-    search_terms: splitCsv(document.getElementById("jsTerms").value),
   };
+  if (c.jobspy.enabled && !c.jobspy.sites.length) { toast("Tick at least one site."); return; }
+  if (c.jobspy.enabled && !(c.jobspy.search_terms || []).length) { toast("Add your roles above and click Save first."); return; }
   await api("/api/settings", { method: "POST", body: JSON.stringify({ config: c, env_updates: {} }) });
-  toast("Saved JobSpy settings.");
+  toast("Saved.");
   await loadSettings();
 }
 
@@ -1473,7 +1485,10 @@ def _compute_readiness(cfg: dict[str, Any], root: pathlib.Path) -> dict[str, Any
     )
     chrome = _find_chrome_binary()
     pdf_engine = pathlib.Path(chrome).name if chrome else "HTML Print"
+    import importlib.util
+
     return {
+        "jobspy_installed": importlib.util.find_spec("jobspy") is not None,
         "api_key_env": key_env,
         "has_api_key": has_api_key,
         "has_resume": has_resume,

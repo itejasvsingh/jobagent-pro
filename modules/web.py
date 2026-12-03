@@ -220,6 +220,7 @@ UI_HTML = r"""<!DOCTYPE html>
   <nav class="nav-tabs">
     <button id="nav-board" class="active" onclick="switchTab('board')">Jobs</button>
     <button id="nav-sources" onclick="switchTab('sources')">Add jobs</button>
+    <button id="nav-tailored" onclick="switchTab('tailored')">Tailored <span id="tailorBadge" class="pill" style="display:none;margin-left:4px;"></span></button>
     <button id="nav-resume" onclick="switchTab('resume')">Resume</button>
     <button id="nav-setup" onclick="switchTab('setup')">Settings</button>
   </nav>
@@ -252,6 +253,15 @@ UI_HTML = r"""<!DOCTYPE html>
     <section id="emptyState" class="empty-state" style="display:none;"></section>
     <section id="kanbanView" class="board"></section>
     <section id="tableView" style="display:none;"></section>
+  </section>
+
+  <!-- ==================== TAILORED ==================== -->
+  <section id="tab-tailored" class="tab-panel">
+    <div class="panel">
+      <h2>Tailored resumes</h2>
+      <p class="help">Every resume you tailor for a job shows up here. Tailoring keeps running in the background, so you can leave this tab, open other jobs, or start more. They run one after another.</p>
+      <div id="tailoredList"></div>
+    </div>
   </section>
 
   <!-- ==================== ADD JOBS ==================== -->
@@ -545,7 +555,7 @@ const PRESETS = {
 
 let STATE = {
   tab: "board", boardView: "kanban", activeJobId: null,
-  jobs: [], stats: {}, usage: {}, config: null, envStatus: {}, master: null, readiness: null, pollTimer: null
+  jobs: [], stats: {}, usage: {}, config: null, envStatus: {}, master: null, readiness: null, pollTimer: null, tailor: {}, tailorItems: [], tailorActive: 0
 };
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -564,7 +574,8 @@ async function api(url, opts = {}) {
 
 function switchTab(t) {
   STATE.tab = t;
-  ["board", "setup", "resume", "sources"].forEach(name => {
+  if (t === "tailored") refreshTailored();
+  ["board", "setup", "resume", "sources", "tailored"].forEach(name => {
     document.getElementById("tab-" + name).classList.toggle("active", name === t);
     document.getElementById("nav-" + name).classList.toggle("active", name === t);
   });
@@ -1369,7 +1380,9 @@ async function openDrawer(id, silent = false) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <select id="dStatus" onchange="updateStatusFromDrawer(${j.id})">${statusOpts}</select>
         ${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener"><button>Open Job &nearr;</button></a>` : ""}
-        <button class="primary" id="tailorBtn" onclick="tailorJob(${j.id})">${j.tailored_html_path ? "Re-Tailor with LLM" : "Tailor 1-Page Resume"}</button>
+        ${(STATE.tailor[j.id] && ["queued", "running"].includes(STATE.tailor[j.id].state))
+          ? `<button class="primary" id="tailorBtn" disabled>Tailoring in background...</button><button onclick="closeDrawer(); switchTab('tailored')">See progress</button>`
+          : `<button class="primary" id="tailorBtn" onclick="tailorJob(${j.id})">${j.tailored_html_path ? "Re-Tailor with LLM" : "Tailor 1-Page Resume"}</button>`}
         ${j.tailored_html_path ? `<a href="/api/jobs/${j.id}/artifact/html" target="_blank"><button>Preview 1-Page HTML</button></a>` : ""}
         ${j.tailored_pdf_path ? `<a href="/api/jobs/${j.id}/artifact/pdf" target="_blank"><button>Download PDF</button></a>` : ""}
         ${j.tailored_pdf_path ? `<button class="subtle" onclick="auditTailoredPdf('${esc(j.tailored_pdf_path)}', ${j.id})">Audit PDF</button>` : ""}
@@ -1417,15 +1430,61 @@ async function saveNotes(id) {
   toast("Notes saved"); await loadJobs();
 }
 async function tailorJob(id) {
-  const btn = document.getElementById("tailorBtn");
-  btn.disabled = true; btn.textContent = "Tailoring...";
   try {
-    const res = await api(`/api/jobs/${id}/tailor`, { method: "POST" });
-    toast(`Tailored! ${res.change_count} diff change(s)`);
-    await loadJobs();
-  } catch (e) { toast("Tailor failed: " + e.message); }
-  finally { btn.disabled = false; }
+    await api(`/api/jobs/${id}/tailor`, { method: "POST" });
+    toast("Tailoring started. You can leave this page; follow it in the Tailored tab.");
+    await refreshTailored();
+    if (STATE.activeJobId === id) openDrawer(id, true);
+  } catch (e) { toast("Could not start tailoring: " + e.message); }
 }
+
+async function refreshTailored() {
+  let data;
+  try { data = await api("/api/tailor"); } catch (e) { return; }
+  const prev = STATE.tailor || {};
+  const next = {};
+  let finished = false;
+  data.items.forEach(i => {
+    next[i.id] = i;
+    const was = prev[i.id] && prev[i.id].state;
+    if ((was === "queued" || was === "running") && i.state === "done") { finished = true; toast(`Tailored: ${i.company || i.title}`); }
+    if ((was === "queued" || was === "running") && i.state === "failed") toast(`Tailoring failed: ${i.company || i.title}`);
+  });
+  STATE.tailor = next; STATE.tailorItems = data.items; STATE.tailorActive = data.active;
+  const badge = document.getElementById("tailorBadge");
+  badge.style.display = data.active ? "inline" : "none"; badge.textContent = data.active + " running";
+  renderTailored();
+  if (finished) await loadJobs();
+}
+
+function renderTailored() {
+  const el = document.getElementById("tailoredList");
+  if (!el) return;
+  if (!STATE.tailorItems.length) {
+    el.innerHTML = '<div class="help">Nothing yet. Open a job on the Jobs tab and click <b>Tailor 1-Page Resume</b>.</div>';
+    return;
+  }
+  el.innerHTML = STATE.tailorItems.map(i => {
+    const active = i.state === "queued" || i.state === "running";
+    const badge = i.state === "running" ? '<span class="badge b-warn">Tailoring...</span>'
+      : i.state === "queued" ? '<span class="badge">Waiting</span>'
+      : i.state === "failed" ? '<span class="badge s1">Failed</span>' : '<span class="badge b-ok">Ready</span>';
+    const links = [
+      i.has_html ? `<a href="/api/jobs/${i.id}/artifact/html" target="_blank"><button>Preview</button></a>` : "",
+      i.has_pdf ? `<a href="/api/jobs/${i.id}/artifact/pdf" target="_blank"><button>Download PDF</button></a>` : "",
+      `<button class="subtle" onclick="switchTab('board'); openDrawer(${i.id})">Open job</button>`,
+      !active ? `<button class="subtle" onclick="tailorJob(${i.id})">${i.state === "failed" ? "Try again" : "Re-tailor"}</button>` : "",
+    ].join(" ");
+    const err = i.state === "failed" && i.error ? `<div class="help" style="color:var(--red);">${esc(i.error).slice(0, 300)}</div>` : "";
+    return `<div class="card" style="cursor:default;margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;">
+        <div><b>${esc(i.title)}</b><div class="help">${esc(i.company)}${i.score != null ? " · score " + i.score + "/5" : ""}</div></div>
+        <div>${badge}</div>
+      </div>${err}
+      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">${links}</div></div>`;
+  }).join("");
+}
+
 async function saveResumeEdits(id) {
   const summary = document.getElementById("editSummary").value;
   const experience_edits = [...document.querySelectorAll("[data-exp-id]")].map(el => ({ id: el.dataset.expId, bullets: el.value.split("\n").map(x => x.trim()).filter(Boolean) }));
@@ -1437,6 +1496,8 @@ async function saveResumeEdits(id) {
 }
 
 bootstrap();
+refreshTailored();
+setInterval(() => { if (!document.hidden && (STATE.tailorActive || STATE.tab === "tailored")) refreshTailored(); }, 2500);
 </script>
 </body>
 </html>
@@ -1717,24 +1778,62 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
         db.export_files(root)
         return {"ok": True, "job_id": jid, **out}
 
+    tailor_state: dict[int, dict[str, Any]] = {}
+    tailor_gate = threading.Lock()  # one tailoring call at a time keeps free-tier rate limits happy
+
+    def _tailor_worker(job_id: int) -> None:
+        st = tailor_state[job_id]
+        with tailor_gate:
+            st["status"] = "running"
+            try:
+                row = db.get_job(job_id)
+                cfg = load_config(root / "config.yaml")
+                resume = load_resume()
+                master = load_master_resume(root / "master_resume.yaml")
+                llm = LLMClient(cfg, db=db)
+                res = tailor_single_job(row, cfg, db, llm, resume, master, root)
+                db.export_files(root)
+                st.update(status="done", changes=res.get("change_count", 0), error="")
+            except BaseException as e:  # SystemExit from load_resume included
+                st.update(status="failed", error=str(e) or e.__class__.__name__)
+            st["finished"] = time.time()
+
     @app.post("/api/jobs/{job_id}/tailor")
     def tailor_one(job_id: int) -> dict[str, Any]:
+        """Start tailoring in the background. Progress and results live in the Tailored tab."""
         row = db.get_job(job_id)
         if not row:
             raise HTTPException(status_code=404, detail="Job not found")
-        cfg = load_config(root / "config.yaml")
-        try:
-            resume = load_resume()
-        except SystemExit as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        master = load_master_resume(root / "master_resume.yaml")
-        llm = LLMClient(cfg, db=db)
-        try:
-            res = tailor_single_job(row, cfg, db, llm, resume, master, root)
-            db.export_files(root)
-            return {"ok": True, **res}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+        cur = tailor_state.get(job_id)
+        if cur and cur["status"] in ("queued", "running"):
+            return {"ok": True, "status": cur["status"]}
+        tailor_state[job_id] = {"status": "queued", "error": "", "changes": 0, "started": time.time()}
+        threading.Thread(target=_tailor_worker, args=(job_id,), daemon=True).start()
+        return {"ok": True, "status": "queued"}
+
+    @app.get("/api/tailor")
+    def tailor_list() -> dict[str, Any]:
+        rows = db.conn.execute(
+            "SELECT * FROM jobs WHERE tailored_html_path != '' OR tailored_pdf_path != '' OR draft_path != '' ORDER BY updated_at DESC"
+        ).fetchall()
+        by_id = {r["id"]: dict(r) for r in rows}
+        for jid in tailor_state:
+            if jid not in by_id:
+                r = db.get_job(jid)
+                if r:
+                    by_id[jid] = r
+        items = []
+        for jid, r in by_id.items():
+            st = tailor_state.get(jid) or {}
+            items.append({
+                "id": jid, "company": r["company"], "title": r["title"], "score": r["score"], "job_status": r["status"],
+                "state": st.get("status", "done"), "error": st.get("error", ""), "changes": st.get("changes"),
+                "has_html": bool(r["tailored_html_path"]), "has_pdf": bool(r["tailored_pdf_path"]),
+                "updated_at": r["updated_at"], "started": st.get("started", 0),
+            })
+        order = {"running": 0, "queued": 1, "failed": 2, "done": 3}
+        items.sort(key=lambda i: (order.get(i["state"], 3), -(i["started"] or 0)))
+        return {"items": items, "active": sum(1 for i in items if i["state"] in ("queued", "running"))}
 
     @app.post("/api/jobs/{job_id}/resume-edits")
     def save_resume_edits(job_id: int, body: ResumeEditIn) -> dict[str, Any]:

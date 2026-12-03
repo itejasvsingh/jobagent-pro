@@ -314,3 +314,49 @@ class TestJobAgentV5(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackgroundTailorTests(unittest.TestCase):
+    def test_tailor_runs_in_background_and_is_listed(self):
+        import shutil
+        import threading
+        import time
+        from unittest import mock
+
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.skipTest("fastapi test client not available")
+        from modules import web
+
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        try:
+            src = pathlib.Path(__file__).resolve().parents[1]
+            for name in ("config.example.yaml", "master_resume.example.yaml", "resume.example.txt"):
+                shutil.copy(src / name, tmp / name)
+            (tmp / "jds").mkdir()
+            app = web.create_app(tmp)
+            gate = threading.Event()
+
+            def slow(job, *a, **k):
+                gate.wait(5)
+                return {"change_count": 2}
+
+            with mock.patch.object(web, "tailor_single_job", slow), mock.patch.object(web, "load_resume", lambda: "resume text"):
+                c = TestClient(app)
+                job = {"source": "manual", "company": "Acme", "title": "Analyst", "location": "Pune", "url": "http://a/1", "jd": "x" * 200, "apply_mode": "manual"}
+                jid = c.post("/api/jobs/manual", json={"title": "Analyst", "company": "Acme", "jd": "x" * 200, "location": "Pune", "url": "", "run_llm": False}).json().get("job_id")
+                r = c.post(f"/api/jobs/{jid}/tailor")
+                self.assertEqual(r.status_code, 200)  # returns at once, does not wait for the slow call
+                items = c.get("/api/tailor").json()
+                self.assertGreaterEqual(items["active"], 1)
+                gate.set()
+                for _ in range(40):
+                    if c.get("/api/tailor").json()["active"] == 0:
+                        break
+                    time.sleep(0.1)
+                final = [i for i in c.get("/api/tailor").json()["items"] if i["id"] == jid][0]
+                self.assertEqual(final["state"], "done")
+                self.assertEqual(final["changes"], 2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

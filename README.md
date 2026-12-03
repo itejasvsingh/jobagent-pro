@@ -1,6 +1,6 @@
 # JobAgent Pro
 
-A lightweight, macOS-native AI job-operations app combining **direct ATS discovery**, **Zero-LLM ATS pre-scoring**, **`pdfminer` PDF auditing**, **1-page tailored HTML/PDF resume export with before/after diffs**, and a **simple 4-tab local web UI** — with **zero Docker, zero Node build step, and zero manual YAML editing**.
+A lightweight, macOS-native AI job-operations app combining **direct ATS discovery**, **Zero-LLM ATS pre-scoring**, **`pdfminer` PDF auditing**, **1-page tailored HTML/PDF resume export with before/after diffs**, and a **simple 5-tab local web UI** — with **zero Docker, zero Node build step, and zero manual YAML editing**.
 
 ## Highlights
 

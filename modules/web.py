@@ -1837,8 +1837,11 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
             try:
                 cfg = load_config(root / "config.yaml")
                 _log("Starting discovery across configured ATS watchlists, JobSpy, Adzuna, direct URLs & jds/...")
-                from .extractors import discover_all
-                discovered = discover_all(cfg, root)
+                from . import extractors as _ex
+                _ex.RUN_NOTES.clear()
+                discovered = _ex.discover_all(cfg, root)
+                for n in _ex.RUN_NOTES[-30:]:
+                    _log(n)
                 new_count = 0
                 for job in discovered:
                     is_new, _ = db.upsert_found(job)

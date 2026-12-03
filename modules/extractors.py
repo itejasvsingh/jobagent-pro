@@ -42,6 +42,15 @@ def fetch_url_text(url: str, timeout: int = 20) -> str:
     return html_to_text(resp.text)
 
 
+RUN_NOTES: list[str] = []
+
+
+def _note(msg: str) -> None:
+    """Print to the terminal and keep for the web UI log."""
+    print(msg)
+    RUN_NOTES.append(msg.strip())
+
+
 def passes_filters(title: str, location: str, filters: dict[str, Any]) -> bool:
     """Fast local pre-filter so irrelevant titles/locations never hit LLM scoring."""
     if not filters:
@@ -355,7 +364,7 @@ def extract_jobspy(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
     try:
         from jobspy import scrape_jobs  # type: ignore
     except ImportError:
-        print("  [jobspy] enabled, but python-jobspy is not installed. Run: pip install python-jobspy")
+        _note("  [jobspy] enabled, but python-jobspy is not installed. Run: pip install python-jobspy")
         return []
 
     sites = js_cfg.get("sites") or ["linkedin", "naukri"]
@@ -388,14 +397,16 @@ def extract_jobspy(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
             except Exception as ex:
                 msg = str(ex)
                 hint = " (the site is rate-limiting; wait a minute and run again)" if "429" in msg else ""
-                print(f"  [jobspy] '{term}' in {city}: {msg[:160]}{hint}")
+                _note(f"  [jobspy] '{term}' in {city}: {msg[:160]}{hint}")
                 continue
 
             matched = 0
+            raw = 0
             for row in df.to_dict(orient="records"):
                 title = str(row.get("title") or "")
                 loc = str(row.get("location") or "")
-                if not passes_filters(title, loc, filters):
+                raw += 1
+                if any(k.lower() in title.lower() for k in (filters.get("exclude_titles") or []) if k):
                     continue
                 url = str(row.get("job_url_direct") or row.get("job_url") or "")
                 if not url or url == "nan" or url in seen:
@@ -416,7 +427,7 @@ def extract_jobspy(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
                     }
                 )
                 matched += 1
-            print(f"  [jobspy] '{term}' in {city}: {matched} matched")
+            _note(f"  [jobspy] '{term}' in {city}: {raw} found, {matched} new to review")
     return out
 
 
@@ -427,7 +438,7 @@ def extract_adzuna(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
     app_id = os.environ.get("ADZUNA_APP_ID")
     app_key = os.environ.get("ADZUNA_APP_KEY")
     if not app_id or not app_key:
-        print("  [adzuna] enabled, but ADZUNA_APP_ID / ADZUNA_APP_KEY env vars are missing.")
+        _note("  [adzuna] enabled, but ADZUNA_APP_ID / ADZUNA_APP_KEY env vars are missing.")
         return []
 
     country = az_cfg.get("country", "in")
@@ -451,7 +462,7 @@ def extract_adzuna(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
             r.raise_for_status()
             results = r.json().get("results") or []
         except Exception as e:
-            print(f"  [adzuna] error for {q}: {e}")
+            _note(f"  [adzuna] error for {q}: {e}")
             continue
 
         matched = 0
@@ -472,7 +483,7 @@ def extract_adzuna(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
                 }
             )
             matched += 1
-        print(f"  [adzuna] '{q.get('what', '')}': {matched} matched")
+        _note(f"  [adzuna] '{q.get('what', '')}': {matched} matched")
     return out
 
 

@@ -188,3 +188,16 @@ class PositionsTests(unittest.TestCase):
         self.assertIn("POSITIONS OF RESPONSIBILITY", html)
         self.assertIn("ACHIEVEMENTS", html)
         self.assertIn("Led 6 case events", html)
+
+
+class AttachDatesTests(unittest.TestCase):
+    def test_date_only_lines_join_the_entry_below(self):
+        text = "EDUCATION\n\n2025 – 2027\n\nMBA\nIIT Madras\n\nSep 2022 – Oct 2023\n\nDeveloper, Acme\n• Built a portal"
+        out = ri.attach_dates(text)
+        self.assertIn("MBA 2025 – 2027", out)
+        self.assertIn("Developer, Acme Sep 2022 – Oct 2023", out)
+        self.assertIn("• Built a portal", out)
+
+    def test_bullets_and_plain_years_inside_text_are_left_alone(self):
+        text = "Notes\n2026\n• a bullet"
+        self.assertEqual(ri.attach_dates(text), text)

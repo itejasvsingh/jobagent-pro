@@ -28,6 +28,10 @@ Return exactly this JSON shape:
   "suggested_roles": ["up to 5 job titles this candidate could realistically apply for in India, based only on the resume"],
   "level": "one of: fresher (0-1 years), early (1-3), mid (4-8), senior (8+)"
 }
+A short line of text under a section heading that is not a dated entry (for example an intro sentence under PROJECTS)
+becomes its own entry in that section, with the title taken from its label if it has one and the text as its one bullet.
+A list of certifications or courses separated by semicolons becomes one "achievements" item per certification.
+Education details such as electives or CGPA go in that school's "details".
 Do not drop anything. Positions of responsibility (PoR), club, committee, council or society roles, and leadership or
 volunteering roles go in "positions". Awards, ranks, scholarships, certifications, publications and other
 achievements go in "achievements", one per item. Real jobs and internships go in "experience".
@@ -35,6 +39,32 @@ Each "dates" value belongs to the role, school or project it sits next to or dir
 a date to a different entry, and never reorder entries. Keep dates exactly as written (e.g. "Jun 2025 - Aug 2025").
 Keep bullets as written (light cleanup only). "headline" is a short line under the name if the resume has one,
 otherwise a 4-8 word description built only from the resume."""
+
+
+_DATE_ONLY = re.compile(
+    r"^(?:[A-Za-z]{3,9}\.?\s+)?\d{4}(?:\s*[\u2013\u2014-]\s*(?:(?:[A-Za-z]{3,9}\.?\s+)?\d{4}|Present|Current|Ongoing))?$", re.I
+)
+
+
+def attach_dates(text: str) -> str:
+    """PDF readers often put a right-aligned date on its own line just above its entry.
+    Join each date-only line onto the next line so every date sits with its role, school or project."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i].strip()
+        if ln and _DATE_ONLY.match(ln):
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and not _DATE_ONLY.match(lines[j].strip()) and not lines[j].lstrip().startswith(("\u2022", "-", "*")):
+                out.append(f"{lines[j].strip()} {ln}")
+                i = j + 1
+                continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
 
 
 def extract_text(filename: str, data: bytes) -> str:
@@ -70,6 +100,7 @@ def extract_text(filename: str, data: bytes) -> str:
     else:
         raise ValueError("Please upload a PDF, DOCX or TXT file.")
     text = re.sub(r"[ \t]+", " ", text)
+    text = attach_dates(text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if len(text) < 150:
         raise ValueError(

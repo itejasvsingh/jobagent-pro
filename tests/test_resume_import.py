@@ -144,3 +144,27 @@ class EndpointTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PdfDateLayoutTests(unittest.TestCase):
+    def test_right_aligned_dates_stay_with_their_role(self):
+        try:
+            from reportlab.pdfgen import canvas
+        except ImportError:
+            self.skipTest("reportlab not installed")
+        import io
+
+        from modules.resume_import import extract_text
+
+        b = io.BytesIO()
+        c = canvas.Canvas(b)
+        y = 780
+        for role, dates in [("Business Analyst Intern, Acme Consulting", "Jun 2025 - Aug 2025"), ("Associate, Beta Corp", "Jan 2023 - May 2024")]:
+            c.drawString(50, y, role)
+            c.drawRightString(550, y, dates)
+            c.drawString(60, y - 14, "- Built a model for market sizing and reporting for the leadership team")
+            y -= 50
+        c.save()
+        text = extract_text("r.pdf", b.getvalue() + b"")
+        self.assertLess(text.index("Acme"), text.index("Jun 2025"))
+        self.assertLess(text.index("Jun 2025"), text.index("Beta"))

@@ -26,6 +26,8 @@ Return exactly this JSON shape:
   "suggested_roles": ["up to 5 job titles this candidate could realistically apply for in India, based only on the resume"],
   "level": "one of: fresher (0-1 years), early (1-3), mid (4-8), senior (8+)"
 }
+Each "dates" value belongs to the role, school or project it sits next to or directly under in the text. Never move
+a date to a different entry, and never reorder entries. Keep dates exactly as written (e.g. "Jun 2025 - Aug 2025").
 Keep bullets as written (light cleanup only). "headline" is a short line under the name if the resume has one,
 otherwise a 4-8 word description built only from the resume."""
 
@@ -42,7 +44,11 @@ def extract_text(filename: str, data: bytes) -> str:
                 "then restart the app. (Or upload your resume as .docx or .txt.)"
             ) from e
         try:
-            text = pdf_text(io.BytesIO(data))
+            from pdfminer.layout import LAParams
+
+            # boxes_flow=None reads strictly line by line, so a right-aligned date stays next to its role
+            # (the default groups text into boxes and pushes every date to the end of the page).
+            text = pdf_text(io.BytesIO(data), laparams=LAParams(boxes_flow=None))
         except Exception as e:  # corrupt or encrypted PDF
             raise ValueError(f"Could not open that PDF ({e}).") from e
     elif name.endswith(".docx"):

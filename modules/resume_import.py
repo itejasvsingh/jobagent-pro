@@ -36,7 +36,12 @@ def extract_text(filename: str, data: bytes) -> str:
     if name.endswith(".pdf"):
         try:
             from pdfminer.high_level import extract_text as pdf_text
-
+        except ImportError as e:
+            raise ValueError(
+                "PDF reading is not installed. In your terminal run: pip install -r requirements.txt "
+                "then restart the app. (Or upload your resume as .docx or .txt.)"
+            ) from e
+        try:
             text = pdf_text(io.BytesIO(data))
         except Exception as e:  # corrupt or encrypted PDF
             raise ValueError(f"Could not open that PDF ({e}).") from e

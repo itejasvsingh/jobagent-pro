@@ -34,6 +34,7 @@ from .config import (
 )
 from .db import VALID_STATUSES, JobDB
 from .llm import LLMClient
+from .resume_import import extract_text as extract_resume_text, parse_resume
 from .scorer import score_jobs, score_single_job
 from .tailor import (
     _find_chrome_binary,
@@ -257,6 +258,26 @@ UI_HTML = r"""<!DOCTYPE html>
   <section id="tab-sources" class="tab-panel">
     <div class="stack narrow">
       <div class="panel">
+        <h2>What are you looking for?</h2>
+        <p class="help">These shape which jobs are kept and how they are scored. Short role keywords work best, for example <code>product, strategy, consultant</code>.</p>
+        <div class="form-grid">
+          <div class="field"><label>Roles (comma-separated)</label><input id="prefRoles" placeholder="e.g. product, strategy, consultant" /></div>
+          <div class="field"><label>Cities (comma-separated)</label><input id="prefCities" placeholder="e.g. Bengaluru, Mumbai, Gurugram" /></div>
+          <div class="field"><label>Experience level</label>
+            <select id="prefLevel">
+              <option value="">Not set</option>
+              <option value="fresher">Fresher / campus (0-1 yr)</option>
+              <option value="early">Early career (1-3 yrs)</option>
+              <option value="mid">Mid-level (4-8 yrs)</option>
+              <option value="senior">Senior (8+ yrs)</option>
+            </select>
+          </div>
+          <div class="field"><label>Expected CTC</label><input id="profExpCtc" placeholder="e.g. 18-24 LPA" /></div>
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;margin:6px 0 10px;"><input type="checkbox" id="prefRemote" style="width:auto;" /> Include remote roles</label>
+        <button class="primary" onclick="savePreferences()">Save</button>
+      </div>
+      <div class="panel">
         <h2>Paste a job description</h2>
         <p class="help">Found a role on LinkedIn or Naukri? Paste it here to score it. Nothing is scraped.</p>
         <div class="form-grid">
@@ -330,6 +351,15 @@ UI_HTML = r"""<!DOCTYPE html>
   <!-- ==================== TAB 3: MASTER RESUME & PDF AUDIT ==================== -->
   <section id="tab-resume" class="tab-panel">
     <div class="stack narrow">
+      <div class="panel">
+        <h2>Start from your resume</h2>
+        <p class="help">Upload your resume (PDF, Word or text) and the AI fills in the details below. You review and save. It only uses what is written in your file.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="resumeImportFile" type="file" accept=".pdf,.docx,.txt,.md" style="flex:1;min-width:220px;" />
+          <button class="primary" id="resumeImportBtn" onclick="importResume()">Read my resume</button>
+        </div>
+        <div id="importNotes" style="margin-top:10px;font-size:12.5px;"></div>
+      </div>
       <div class="panel">
         <h2>
           <span>Your resume</span>
@@ -428,7 +458,6 @@ UI_HTML = r"""<!DOCTYPE html>
           <div class="field"><label>Location</label><input id="profLocation" /></div>
           <div class="field"><label>LinkedIn URL</label><input id="profLinkedin" /></div>
           <div class="field"><label>Notice period</label><input id="profNotice" placeholder="e.g. Immediate / 30 days" /></div>
-          <div class="field"><label>Expected CTC</label><input id="profExpCtc" placeholder="e.g. 18-24 LPA" /></div>
         </div>
         <details class="more"><summary>More</summary>
           <div class="form-grid">
@@ -556,6 +585,7 @@ async function loadSettings() {
   STATE.envStatus = data.env_status;
   STATE.readiness = data.readiness;
   populateSetupForm();
+  populatePreferences();
   populateSourcesForm();
   renderReadiness();
 }
@@ -722,10 +752,77 @@ async function testLlmConnection() {
   }
 }
 
+// ==================== RESUME UPLOAD & PREFERENCES ====================
+const LEVEL_TEXT = {
+  fresher: "Candidate is a fresher or campus hire (0-1 years).",
+  early: "Candidate has 1-3 years of experience.",
+  mid: "Candidate has 4-8 years of experience.",
+  senior: "Candidate has 8+ years of experience."
+};
+const gv = id => document.getElementById(id).value.trim();
+
+async function importResume() {
+  const f = document.getElementById("resumeImportFile").files[0];
+  const out = document.getElementById("importNotes");
+  if (!f) { toast("Choose your resume file first."); return; }
+  const btn = document.getElementById("resumeImportBtn");
+  btn.disabled = true; btn.textContent = "Reading...";
+  out.innerHTML = '<span style="color:var(--muted);">Reading your resume. This can take up to a minute.</span>';
+  try {
+    const dataUrl = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f); });
+    const res = await api("/api/resume/import", { method: "POST", body: JSON.stringify({ filename: f.name, data_base64: dataUrl }) });
+    STATE.master = res.master; fillMasterForm();
+    // Fill About-you fields only where empty, so nothing already saved is overwritten
+    const p = res.profile || {};
+    [["profName", p.full_name], ["profEmail", p.email], ["profPhone", p.phone], ["profLocation", p.location], ["profLinkedin", p.linkedin]]
+      .forEach(([id, v]) => { const el = document.getElementById(id); if (v && !el.value.trim()) el.value = v; });
+    if (!gv("prefRoles") && (res.suggested_roles || []).length) document.getElementById("prefRoles").value = res.suggested_roles.join(", ");
+    if (!gv("prefCities") && p.location) document.getElementById("prefCities").value = p.location.split(",")[0].trim();
+    if (!gv("prefLevel") && res.level) document.getElementById("prefLevel").value = res.level;
+    STATE.importedProfile = true;
+    const warn = (res.warnings || []).map(w => `<li>${esc(w)}</li>`).join("");
+    out.innerHTML = `<div class="diff-new"><strong>Done.</strong> Check the details below, then click <strong>Save resume</strong>. Then open <strong>Add jobs</strong> to confirm what you are looking for.</div>` + (warn ? `<ul style="margin:8px 0 0 18px;color:var(--amber);">${warn}</ul>` : "");
+  } catch (e) {
+    out.innerHTML = `<div class="diff-old"><strong>Could not read it:</strong> ${esc(e.message)}</div>`;
+  } finally { btn.disabled = false; btn.textContent = "Read my resume"; }
+}
+
+function populatePreferences() {
+  const pr = ((STATE.config || {}).preferences) || {};
+  document.getElementById("prefRoles").value = (pr.roles || []).join(", ");
+  document.getElementById("prefCities").value = (pr.cities || []).join(", ");
+  document.getElementById("prefLevel").value = pr.level || "";
+  document.getElementById("prefRemote").checked = Boolean(pr.remote);
+}
+
+async function savePreferences() {
+  const roles = splitCsv(gv("prefRoles")), cities = splitCsv(gv("prefCities")), level = gv("prefLevel");
+  const remote = document.getElementById("prefRemote").checked;
+  const c = STATE.config = STATE.config || {};
+  c.preferences = { roles, cities, level, remote };
+  const where = cities[0] || "India";
+  if (roles.length) {
+    c.jobspy = { ...(c.jobspy || {}), search_terms: roles, location: where };
+    c.adzuna = { ...(c.adzuna || {}), queries: roles.map(r => ({ what: r, where })) };
+    document.getElementById("cfgIncTitles").value = roles.map(r => r.toLowerCase()).join(", ");
+  }
+  if (cities.length) document.getElementById("cfgLocations").value = [...cities.map(x => x.toLowerCase()), ...(remote ? ["remote"] : [])].join(", ");
+  const notesEl = document.getElementById("cfgScoringNotes");
+  let notes = notesEl.value.replace(/\n?Candidate level:[^\n]*/g, "").trim();
+  if (level) notes += (notes ? "\n" : "") + "Candidate level: " + LEVEL_TEXT[level];
+  notesEl.value = notes;
+  await saveSetupSettings();
+  toast("Saved. Click Find & score jobs when your sources are ready.");
+}
+
 // ==================== TAB 3: VISUAL MASTER RESUME ====================
 async function loadMasterResumeUI() {
   const data = await api("/api/master-resume");
   STATE.master = data.master || { basics: {}, summary: "", education: [], experience: [], projects: [], skills: {} };
+  fillMasterForm();
+}
+
+function fillMasterForm() {
   const m = STATE.master, b = m.basics || {};
   document.getElementById("mrName").value = b.name || "";
   document.getElementById("mrHeadline").value = b.headline || "";
@@ -850,7 +947,8 @@ async function saveMasterResumeUI() {
   try {
     await api("/api/master-resume", { method: "POST", body: JSON.stringify({ master: payload }) });
     STATE.master = payload;
-    toast("Master resume saved to master_resume.yaml!");
+    toast("Resume saved.");
+    if (STATE.importedProfile) { STATE.importedProfile = false; await saveSetupSettings(); }
     await loadSettings();
   } catch (e) { toast("Save failed: " + e.message); }
 }
@@ -1334,6 +1432,11 @@ class PdfAuditIn(BaseModel):
     filename: str | None = None
     job_id: int | None = None
 
+class ResumeImportIn(BaseModel):
+    filename: str = "resume.pdf"
+    data_base64: str
+
+
 class PipelineRunIn(BaseModel):
     ats_only: bool = False
 
@@ -1434,6 +1537,29 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
             return {"ok": True, "model": llm.model, "reply": reply[:80], "latency_ms": ms}
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/resume/import")
+    def import_resume(body: ResumeImportIn) -> dict[str, Any]:
+        """Read an uploaded resume and return a structured profile for the user to review (nothing is saved)."""
+        cfg = load_config(root / "config.yaml")
+        if not _compute_readiness(cfg, root)["has_api_key"]:
+            raise HTTPException(status_code=400, detail="Add your AI key in Settings first, then upload your resume.")
+        try:
+            data = base64.b64decode(body.data_base64.split(",")[-1], validate=False)
+        except Exception:
+            raise HTTPException(status_code=400, detail="That file could not be read.")
+        if len(data) > 8_000_000:
+            raise HTTPException(status_code=400, detail="That file is too large. Please use a file under 8 MB.")
+        try:
+            text = extract_resume_text(body.filename, data)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        try:
+            return parse_resume(text, LLMClient(cfg, db=db))
+        except SystemExit as e:  # LLMClient exits when the key is missing
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Could not read your resume: {e}")
 
     @app.get("/api/master-resume")
     def get_master() -> dict[str, Any]:

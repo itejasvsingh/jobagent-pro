@@ -39,8 +39,8 @@ python agent.py ui --open
 ## 3-Minute Setup Inside the UI
 
 1. **Settings:** pick a provider (Gemini and Groq have free tiers), paste your API key and click **Save & test**.
-2. **Resume:** enter your 1-page resume once (saved to gitignored `master_resume.yaml`). Optionally check an existing PDF at the bottom.
-3. **Add jobs:** paste a job description, or add Greenhouse, Lever, Ashby, Workday or BambooHR company boards.
+2. **Resume:** upload your resume (PDF, Word or text). The AI fills in your details using only what is written in the file, and flags any employer or school name it cannot find in it. Review, then click **Save resume**. You can also type it in by hand.
+3. **Add jobs:** say what you are looking for (roles, cities, experience level, expected CTC), then paste a job description or add Greenhouse, Lever, Ashby, Workday or BambooHR company boards.
 4. **Jobs:** click **Find & score jobs** at the top. Drag cards across `Shortlisted → Tailored → Applied → Interview → Offer`, tailor resumes with before/after diffs, and download PDFs.
 
 ---

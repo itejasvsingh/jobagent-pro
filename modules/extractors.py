@@ -548,4 +548,6 @@ def discover_all(cfg: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any]
     jobs += extract_jobspy(cfg, filters)
     jobs += extract_adzuna(cfg, filters)
     jobs += extract_direct_and_local(cfg, root)
+    if not (cfg.get("jobspy") or {}).get("enabled") and not (cfg.get("adzuna") or {}).get("enabled") and not any(wl.get(k) for k in ("greenhouse", "lever", "ashby", "workday", "bamboohr")):
+        _note("  No job source is switched on. Open the Sources tab, tick 'Search these sites', and click Save.")
     return jobs

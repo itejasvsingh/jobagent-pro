@@ -819,7 +819,7 @@ async function savePreferences() {
   const where = cities[0] || "India";
   if (roles.length) {
     c.jobspy = { ...(c.jobspy || {}), search_terms: roles, location: where, locations: cities };
-    c.adzuna = { ...(c.adzuna || {}), queries: roles.map(r => ({ what: r, where })) };
+    c.adzuna = { ...(c.adzuna || {}), queries: roles.flatMap(r => [...cities, "India"].filter((v, i, a) => a.indexOf(v) === i).map(wh => ({ what: r, where: wh }))) };
     document.getElementById("cfgIncTitles").value = roles.map(r => r.toLowerCase()).join(", ");
   }
   if (cities.length) document.getElementById("cfgLocations").value = [...cities.map(x => x.toLowerCase()), ...(remote ? ["remote"] : [])].join(", ");

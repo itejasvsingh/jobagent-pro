@@ -359,9 +359,10 @@ def extract_jobspy(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
         return []
 
     sites = js_cfg.get("sites") or ["linkedin", "naukri"]
-    terms = (js_cfg.get("search_terms") or [])[:6]
+    terms = list(js_cfg.get("search_terms") or [])
     cities = list(js_cfg.get("locations") or []) or [js_cfg.get("location") or "India"]
-    cities = cities[:3]  # keep the number of requests small; sites rate-limit bursts
+    if "india" not in [c.lower() for c in cities]:
+        cities.append("India")  # one nationwide pass on top of the named cities
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     first = True

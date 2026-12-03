@@ -48,7 +48,7 @@ class JobSpyTests(unittest.TestCase):
         calls = []
         _install_stub(rows, calls)
         out = extractors.extract_jobspy(self.cfg(), {})
-        self.assertEqual(len(calls), 2)  # one per city
+        self.assertEqual(len(calls), 3)  # two cities + nationwide India
         self.assertTrue(calls[0]["linkedin_fetch_description"])
         self.assertEqual(len(out), 1)  # same URL deduped across cities/sites
         self.assertEqual(out[0]["apply_mode"], "manual")

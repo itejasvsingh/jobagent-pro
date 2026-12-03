@@ -43,12 +43,18 @@ def fetch_url_text(url: str, timeout: int = 20) -> str:
 
 
 RUN_NOTES: list[str] = []
+ON_NOTE = None  # optional callback so the web UI can show progress live
 
 
 def _note(msg: str) -> None:
     """Print to the terminal and keep for the web UI log."""
-    print(msg)
+    print(msg, flush=True)
     RUN_NOTES.append(msg.strip())
+    if ON_NOTE:
+        try:
+            ON_NOTE(msg.strip())
+        except Exception:
+            pass
 
 
 def passes_filters(title: str, location: str, filters: dict[str, Any]) -> bool:
@@ -380,6 +386,7 @@ def extract_jobspy(cfg: dict[str, Any], filters: dict[str, Any]) -> list[dict[st
             if not first:
                 time.sleep(float(js_cfg.get("pause_seconds", 3)))
             first = False
+            _note(f"  [jobspy] searching '{term}' in {city} ({', '.join(sites)})... this can take up to a minute")
             kwargs = dict(
                 site_name=sites,
                 search_term=term,

@@ -360,3 +360,24 @@ class BackgroundTailorTests(unittest.TestCase):
                 self.assertEqual(final["changes"], 2)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class PageLengthTests(unittest.TestCase):
+    def test_drop_ids_and_page_modes(self):
+        from modules.tailor import apply_structured_edits, render_resume_html
+
+        master = {
+            "basics": {"name": "A"},
+            "projects": [{"id": "proj_1", "title": "P1", "bullets": ["a"]}, {"id": "proj_2", "title": "P2", "bullets": ["b"]}],
+            "positions": [{"id": "por_1", "title": "Head", "bullets": ["c"]}],
+        }
+        out = apply_structured_edits(master, {"drop_ids": ["proj_2", "por_1"]})
+        self.assertEqual([p["id"] for p in out["projects"]], ["proj_1"])
+        self.assertEqual(out["positions"], [])
+        self.assertEqual(len(master["projects"]), 2)  # master is never changed
+        one = render_resume_html(master, pages="1")
+        two = render_resume_html(master, pages="2")
+        small = render_resume_html(master, pages="1", scale=0.8)
+        self.assertIn("font-size: 9.80pt", one)
+        self.assertIn("font-size: 10.30pt", two)
+        self.assertIn("font-size: 7.84pt", small)

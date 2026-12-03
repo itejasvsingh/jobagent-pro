@@ -20,7 +20,8 @@ STRUCTURED_TAILOR_SYSTEM = """You are a rigorous executive career strategist tai
 STRICT ANTI-HALLUCINATION RULES (ZERO EXCEPTIONS):
 1. Use ONLY real facts, employers, projects, positions of responsibility, achievements, skills, certifications, tools, and metrics present in `master_resume` and `profile`.
 2. NEVER invent new companies, titles, dates, degrees, certifications, tools, or fake numbers.
-3. Keep every rewritten bullet concise (1-2 lines, action verb + method/tool + grounded outcome) so the resume stays strictly 1 page.
+3. Keep every rewritten bullet concise (1-2 lines, action verb + method/tool + grounded outcome).
+3b. Respect `page_limit` in the input. "1": at most 3 bullets per entry, and put the least relevant project or position ids in drop_ids so everything fits one page. "2": at most 4 bullets per entry, drop an id only if clearly irrelevant. "full": keep every entry, up to 5 bullets each, drop nothing. Never drop work experience or education.
 4. Mirror relevant JD keywords ONLY where authentically supported by the candidate's existing background.
 
 Return valid JSON with exact keys:
@@ -35,6 +36,7 @@ Return valid JSON with exact keys:
   "position_edits": [
     {"id": "por_1", "bullets": ["tailored bullet 1"]}
   ],
+  "drop_ids": ["ids of projects (proj_*) or positions (por_*) to leave off this version, only if page_limit requires"],
   "skills_reordered": {
     "Category Name": ["Skill A", "Skill B"]
   },
@@ -99,6 +101,11 @@ def apply_structured_edits(master: dict[str, Any], edits: dict[str, Any]) -> dic
         qid = str(po.get("id") or "")
         if qid in por_map and por_map[qid]:
             po["bullets"] = por_map[qid]
+
+    drop = {str(x) for x in (edits.get("drop_ids") or [])}
+    if drop:
+        tailored["projects"] = [x for x in (tailored.get("projects") or []) if str(x.get("id")) not in drop]
+        tailored["positions"] = [x for x in (tailored.get("positions") or []) if str(x.get("id")) not in drop]
 
     if isinstance(edits.get("skills_reordered"), dict) and edits["skills_reordered"]:
         tailored["skills"] = {
@@ -201,8 +208,15 @@ def render_resume_html(
     resume_data: dict[str, Any],
     template: str = "executive",
     page_size: str = "A4",
+    pages: str = "1",
+    scale: float = 1.0,
 ) -> str:
-    """Render a crisp, ATS-safe single-column 1-page corporate HTML resume (print-ready)."""
+    """Render a crisp, ATS-safe single-column corporate HTML resume (print-ready).
+
+    pages: "1", "2" or "full". `scale` shrinks the type so longer content can fit the page limit.
+    """
+    base = {"1": 9.8, "2": 10.3}.get(str(pages), 10.5) * scale
+    pt = lambda x: f"{x * base / 9.8:.2f}pt"
     esc = lambda s: html_lib.escape(str(s or "").strip())
     basics = resume_data.get("basics") or {}
     contact = " &nbsp;&bull;&nbsp; ".join(
@@ -302,33 +316,33 @@ def render_resume_html(
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>{esc(basics.get("name") or "Resume")} — 1-Page Corporate Resume</title>
+<title>{esc(basics.get("name") or "Resume")} — Resume</title>
 <style>
   @page {{ size: {page_css}; margin: 0.45in 0.5in; }}
   * {{ box-sizing: border-box; }}
   body {{
     margin: 0 auto; max-width: 820px; padding: 24px 32px;
-    font-family: {font_family}; font-size: 9.8pt; line-height: 1.35; color: #111827; background: #fff;
+    font-family: {font_family}; font-size: {pt(9.8)}; line-height: 1.35; color: #111827; background: #fff;
   }}
   @media print {{
     body {{ padding: 0; max-width: none; }}
   }}
   header {{ text-align: center; border-bottom: 1.5px solid {accent}; padding-bottom: 7px; margin-bottom: 10px; }}
-  h1 {{ margin: 0; font-family: {heading_font}; font-size: 17pt; letter-spacing: 0.03em; color: {accent}; }}
-  .headline {{ font-size: 9.5pt; color: #374151; margin-top: 2px; font-weight: 600; }}
-  .contact {{ font-size: 8.8pt; color: #4b5563; margin-top: 4px; }}
+  h1 {{ margin: 0; font-family: {heading_font}; font-size: {pt(17)}; letter-spacing: 0.03em; color: {accent}; }}
+  .headline {{ font-size: {pt(9.5)}; color: #374151; margin-top: 2px; font-weight: 600; }}
+  .contact {{ font-size: {pt(8.8)}; color: #4b5563; margin-top: 4px; }}
   section {{ margin-bottom: 9px; }}
   h2 {{
-    margin: 0 0 5px 0; font-family: {heading_font}; font-size: 9.8pt; letter-spacing: 0.08em;
+    margin: 0 0 5px 0; font-family: {heading_font}; font-size: {pt(9.8)}; letter-spacing: 0.08em;
     color: {accent}; border-bottom: 0.75px solid #cbd5e1; padding-bottom: 2px;
   }}
   p.summary {{ margin: 0; }}
   .entry {{ margin-bottom: 6px; }}
   .row {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }}
-  .org {{ color: #374151; font-size: 9.3pt; }}
+  .org {{ color: #374151; font-size: {pt(9.3)}; }}
   .org-inline {{ color: #374151; font-weight: 500; }}
-  .dates {{ margin-left: auto; font-size: 8.8pt; color: #4b5563; white-space: nowrap; }}
-  .sub {{ font-size: 8.9pt; color: #4b5563; }}
+  .dates {{ margin-left: auto; font-size: {pt(8.8)}; color: #4b5563; white-space: nowrap; }}
+  .sub {{ font-size: {pt(8.9)}; color: #4b5563; }}
   ul {{ margin: 3px 0 0 0; padding-left: 16px; }}
   li {{ margin-bottom: 2.5px; }}
   .skill-row {{ margin-bottom: 2.5px; }}
@@ -415,6 +429,16 @@ def export_html_to_pdf(html_path: pathlib.Path, pdf_path: pathlib.Path) -> tuple
     return False, "No headless PDF engine found (open resume.html in browser and Print -> Save as PDF)"
 
 
+def pdf_page_count(pdf_path: pathlib.Path) -> int | None:
+    try:
+        from pdfminer.pdfpage import PDFPage
+
+        with open(pdf_path, "rb") as f:
+            return sum(1 for _ in PDFPage.get_pages(f))
+    except Exception:
+        return None
+
+
 def rerender_tailored_artifacts(
     job: dict[str, Any],
     master: dict[str, Any],
@@ -464,7 +488,10 @@ def rerender_tailored_artifacts(
     bundle = {"resume": tailored_resume, "extras": extras}
     tailored_json_path.write_text(json.dumps(bundle, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    html_str = render_resume_html(tailored_resume, template=template, page_size=page_size)
+    pages = str(extras.get("pages") or exp_cfg.get("pages") or "1")
+    limit = {"1": 1, "2": 2}.get(pages)  # "full" has no limit
+
+    html_str = render_resume_html(tailored_resume, template=template, page_size=page_size, pages=pages)
     html_path.write_text(html_str, encoding="utf-8")
 
     pdf_rel = ""
@@ -474,6 +501,19 @@ def rerender_tailored_artifacts(
         pdf_note = engine
         if ok:
             pdf_rel = str(pdf_path.relative_to(root))
+            # Shrink the type step by step until the PDF fits the page limit the user chose.
+            n = pdf_page_count(pdf_path)
+            for scale in (0.94, 0.88, 0.82, 0.77):
+                if not limit or n is None or n <= limit:
+                    break
+                html_path.write_text(
+                    render_resume_html(tailored_resume, template=template, page_size=page_size, pages=pages, scale=scale),
+                    encoding="utf-8",
+                )
+                ok2, _ = export_html_to_pdf(html_path, pdf_path)
+                n = pdf_page_count(pdf_path) if ok2 else n
+            if limit and n is not None and n > limit:
+                pdf_note = f"{engine}; still {n} pages. Remove a project or position on the Resume tab, or choose more pages"
 
     prep_lines = "\n".join(f"- {p}" for p in (extras.get("screening_prep") or []))
     kw_line = ", ".join(extras.get("targeted_keywords") or [])
@@ -526,8 +566,12 @@ def tailor_single_job(
     resume_text: str,
     master_resume: dict[str, Any] | None,
     root: pathlib.Path,
+    pages: str | None = None,
 ) -> dict[str, Any]:
     """Tailor one job: structured HTML/PDF + diff if master_resume.yaml is ready, else Markdown packet."""
+    pages = str(pages or (cfg.get("resume_export") or {}).get("pages") or "1")
+    if pages not in ("1", "2", "full"):
+        pages = "1"
     if master_resume:
         edits = llm.ask_json(
             system=STRUCTURED_TAILOR_SYSTEM,
@@ -535,6 +579,7 @@ def tailor_single_job(
                 "profile": cfg.get("profile") or {},
                 "master_resume": master_resume,
                 "ats_missing_keywords": json.loads(job.get("ats_missing") or "[]"),
+                "page_limit": pages,
                 "job": {
                     "title": job.get("title"),
                     "company": job.get("company"),
@@ -553,6 +598,7 @@ def tailor_single_job(
             "cover_letter": edits.get("cover_letter") or "",
             "outreach_dm": edits.get("outreach_dm") or "",
             "screening_prep": edits.get("screening_prep") or [],
+            "pages": pages,
         }
         return rerender_tailored_artifacts(job, master_resume, tailored_resume, extras, cfg, db, root)
 

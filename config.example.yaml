@@ -74,6 +74,7 @@ resume_export:
   template: executive
   page_size: A4
   auto_pdf: true
+  pages: "1"          # 1, 2 or full (as long as needed)
 
 ui:
   host: 127.0.0.1

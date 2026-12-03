@@ -1316,7 +1316,7 @@ function renderBoard() {
             <div style="font-size:12px;color:#cbd5e1;">${esc(j.reason)}</div></td>
         <td><span class="badge b-muted" style="text-transform:capitalize;">${esc(j.status)}</span></td>
         <td><div style="color:var(--muted);font-size:12px;">${esc(j.source)}</div>
-            ${j.tailored_html_path ? `<span class="badge b-ok">1-Page HTML</span>` : ""}
+            ${j.tailored_html_path ? `<span class="badge b-ok">HTML</span>` : ""}
             ${j.tailored_pdf_path ? `<span class="badge b-ok">PDF</span>` : ""}</td>
       </tr>`).join("") || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:30px;">No jobs match. Try clearing the search or score filter.</td></tr>'}</tbody></table>`;
   }
@@ -1417,8 +1417,9 @@ async function openDrawer(id, silent = false) {
         ${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener"><button>Open Job &nearr;</button></a>` : ""}
         ${(STATE.tailor[j.id] && ["queued", "running"].includes(STATE.tailor[j.id].state))
           ? `<button class="primary" id="tailorBtn" disabled>Tailoring in background...</button><button onclick="closeDrawer(); switchTab('tailored')">See progress</button>`
-          : `<button class="primary" id="tailorBtn" onclick="tailorJob(${j.id})">${j.tailored_html_path ? "Re-Tailor with LLM" : "Tailor 1-Page Resume"}</button>`}
-        ${j.tailored_html_path ? `<a href="/api/jobs/${j.id}/artifact/html" target="_blank"><button>Preview 1-Page HTML</button></a>` : ""}
+          : `<select id="tailorPages" title="Resume length" style="width:auto;">${[["1", "1 page"], ["2", "2 pages"], ["full", "As long as needed"]].map(([v, l]) => `<option value="${v}" ${(((STATE.config || {}).resume_export || {}).pages || "1") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+             <button class="primary" id="tailorBtn" onclick="tailorJob(${j.id})">${j.tailored_html_path ? "Re-tailor resume" : "Tailor resume"}</button>`}
+        ${j.tailored_html_path ? `<a href="/api/jobs/${j.id}/artifact/html" target="_blank"><button>Preview resume</button></a>` : ""}
         ${j.tailored_pdf_path ? `<a href="/api/jobs/${j.id}/artifact/pdf" target="_blank"><button>Download PDF</button></a>` : ""}
         ${j.tailored_pdf_path ? `<button class="subtle" onclick="auditTailoredPdf('${esc(j.tailored_pdf_path)}', ${j.id})">Audit PDF</button>` : ""}
       </div>
@@ -1466,7 +1467,10 @@ async function saveNotes(id) {
 }
 async function tailorJob(id) {
   try {
-    await api(`/api/jobs/${id}/tailor`, { method: "POST" });
+    const sel = document.getElementById("tailorPages");
+    const pages = sel ? sel.value : "";
+    await api(`/api/jobs/${id}/tailor`, { method: "POST", body: JSON.stringify({ pages }) });
+    if (pages) { STATE.config = STATE.config || {}; (STATE.config.resume_export = STATE.config.resume_export || {}).pages = pages; }
     toast("Tailoring started. You can leave this page; follow it in the Tailored tab.");
     await refreshTailored();
     if (STATE.activeJobId === id) openDrawer(id, true);
@@ -1496,7 +1500,7 @@ function renderTailored() {
   const el = document.getElementById("tailoredList");
   if (!el) return;
   if (!STATE.tailorItems.length) {
-    el.innerHTML = '<div class="help">Nothing yet. Open a job on the Jobs tab and click <b>Tailor 1-Page Resume</b>.</div>';
+    el.innerHTML = '<div class="help">Nothing yet. Open a job on the Jobs tab and click <b>Tailor resume</b> and choose 1 page, 2 pages or as long as needed.</div>';
     return;
   }
   el.innerHTML = STATE.tailorItems.map(i => {
@@ -1562,6 +1566,9 @@ class ManualJobIn(BaseModel):
     jd: str = ""
     apply_mode: str = "manual"
     run_llm: bool = False
+
+class TailorIn(BaseModel):
+    pages: str = ""
 
 class ResumeEditIn(BaseModel):
     summary: str = ""
@@ -1818,7 +1825,7 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
     tailor_state: dict[int, dict[str, Any]] = {}
     tailor_gate = threading.Lock()  # one tailoring call at a time keeps free-tier rate limits happy
 
-    def _tailor_worker(job_id: int) -> None:
+    def _tailor_worker(job_id: int, pages: str = "") -> None:
         st = tailor_state[job_id]
         with tailor_gate:
             st["status"] = "running"
@@ -1828,7 +1835,7 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
                 resume = load_resume()
                 master = load_master_resume(root / "master_resume.yaml")
                 llm = LLMClient(cfg, db=db)
-                res = tailor_single_job(row, cfg, db, llm, resume, master, root)
+                res = tailor_single_job(row, cfg, db, llm, resume, master, root, pages=pages or None)
                 db.export_files(root)
                 st.update(status="done", changes=res.get("change_count", 0), error="")
             except BaseException as e:  # SystemExit from load_resume included
@@ -1836,7 +1843,7 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
             st["finished"] = time.time()
 
     @app.post("/api/jobs/{job_id}/tailor")
-    def tailor_one(job_id: int) -> dict[str, Any]:
+    def tailor_one(job_id: int, body: TailorIn | None = None) -> dict[str, Any]:
         """Start tailoring in the background. Progress and results live in the Tailored tab."""
         row = db.get_job(job_id)
         if not row:
@@ -1845,7 +1852,14 @@ def create_app(root: pathlib.Path = ROOT) -> Any:
         if cur and cur["status"] in ("queued", "running"):
             return {"ok": True, "status": cur["status"]}
         tailor_state[job_id] = {"status": "queued", "error": "", "changes": 0, "started": time.time()}
-        threading.Thread(target=_tailor_worker, args=(job_id,), daemon=True).start()
+        pages = (body.pages if body else "") or ""
+        if pages not in ("", "1", "2", "full"):
+            raise HTTPException(status_code=400, detail="pages must be 1, 2 or full")
+        if pages:  # remember the choice as the default for next time
+            cfg0 = load_config(root / "config.yaml")
+            cfg0.setdefault("resume_export", {})["pages"] = pages
+            save_config(cfg0, root / "config.yaml")
+        threading.Thread(target=_tailor_worker, args=(job_id, pages), daemon=True).start()
         return {"ok": True, "status": "queued"}
 
     @app.get("/api/tailor")
